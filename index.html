@@ -2607,13 +2607,20 @@
     }
 
     /**
-     * Bagikan Tiket ke WhatsApp
+     * Kirim Bukti Pendaftaran (+ Gambar E-Ticket jika aktif) langsung ke WhatsApp Peserta via R.A.D.I.T. (WAHA)
      */
-    function shareTicketToWhatsApp(withEticket = true) {
+    async function shareTicketToWhatsApp(withEticket = true) {
       if (!lastTicketData) return;
+
+      const targetWa = String(lastTicketData.noWa || "").trim();
+      if (!targetWa || targetWa.replace(/[^0-9]/g, "").length < 9) {
+        showErrorAlert("Nomor WhatsApp peserta tidak ditemukan atau tidak valid.");
+        return;
+      }
+
       const isEticketOn = (withEticket !== false) && (!activeSelectedEvent || activeSelectedEvent.modulEticketPresensi !== "OFF");
       const penutup = isEticketOn
-        ? `_Simpan pesan ini dan bawa E-Ticket saat registrasi presensi di lokasi._`
+        ? `_Simpan pesan dan kartu E-Ticket ini untuk ditunjukkan saat registrasi presensi di lokasi._`
         : `_Simpan pesan ini sebagai bukti pendaftaran kegiatan._`;
 
       let text = `*BUKTI PENDAFTARAN KEGIATAN KEDINASAN*\n` +
@@ -2634,8 +2641,50 @@
 
       text += `\n` + penutup;
 
-      const url = `https://wa.me/?text=${encodeURIComponent(text)}`;
-      window.open(url, "_blank");
+      let imageBase64 = "";
+      if (isEticketOn && typeof renderNativeETicketCanvas === "function") {
+        try {
+          const canvas = renderNativeETicketCanvas(lastTicketData);
+          if (canvas) {
+            imageBase64 = canvas.toDataURL("image/jpeg", 0.9);
+          }
+        } catch (err) {
+          console.warn("Gagal render gambar E-Ticket untuk WA:", err);
+        }
+      }
+
+      Swal.fire({
+        title: "Mengirim via R.A.D.I.T....",
+        text: "Sedang mengirimkan pesan WhatsApp langsung ke nomor Anda.",
+        allowOutsideClick: false,
+        didOpen: () => Swal.showLoading()
+      });
+
+      try {
+        const res = await callGasApi("sendWaRegistration", {
+          regId: lastTicketData.regId || "",
+          noWa: targetWa,
+          text: text,
+          imageBase64: imageBase64,
+          mimeType: imageBase64 ? "image/jpeg" : "",
+          filename: imageBase64 ? `E-Ticket-${lastTicketData.regId || "Peserta"}.jpg` : ""
+        });
+
+        if (res && res.success) {
+          Swal.fire({
+            icon: "success",
+            title: "Terkirim ke WhatsApp!",
+            text: imageBase64
+              ? `Kartu E-Ticket dan bukti pendaftaran telah dikirim oleh R.A.D.I.T. ke nomor ${targetWa}.`
+              : `Bukti pendaftaran telah dikirim oleh R.A.D.I.T. ke nomor ${targetWa}.`,
+            confirmButtonColor: "#1e3a8a"
+          });
+        } else {
+          showErrorAlert((res && res.message) || "Gagal mengirim pesan WhatsApp melalui R.A.D.I.T.");
+        }
+      } catch (err) {
+        showErrorAlert("Gangguan koneksi saat menghubungi layanan WhatsApp R.A.D.I.T.");
+      }
     }
 
     // Helper Utilitas

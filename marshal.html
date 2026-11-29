@@ -5268,26 +5268,100 @@
       }
     }
 
-    function openWhatsAppParticipant(regId) {
+    async function openWhatsAppParticipant(regId) {
       const participants = currentDashboardData?.participants || [];
       const p = participants.find(item => String(item.regId || "").trim() === String(regId || "").trim());
       if (!p) return;
 
-      let waNum = String(p.noWa || "").replace(/[^0-9]/g, "");
-      if (!waNum || waNum.length < 9) {
+      const rawWa = String(p.noWa || "").trim();
+      const digitsWa = rawWa.replace(/[^0-9]/g, "");
+      if (!digitsWa || digitsWa.length < 9) {
         Swal.fire({ icon: "warning", title: "Nomor WA Tidak Tersedia", text: "Peserta ini belum memiliki nomor WhatsApp yang valid." });
         return;
       }
-      if (waNum.startsWith("0")) {
-        waNum = "62" + waNum.slice(1);
-      } else if (waNum.startsWith("8")) {
-        waNum = "62" + waNum;
-      }
 
       const nama = p.namaLengkap || p.nama || "Bapak/Ibu";
+      const sekolah = p.namaSekolah || "-";
       const keg = p.namaKegiatan || currentDashboardData?.settings?.NAMA_KEGIATAN || "Kegiatan Kedinasan";
-      const msg = `Yth. Bapak/Ibu ${nama},\nKami dari Panitia ${keg} Bidang SMP DISDIKBUD Karanganyar.\n\n`;
-      window.open(`https://wa.me/${waNum}?text=${encodeURIComponent(msg)}`, "_blank");
+      const defaultMsg = `Yth. Bapak/Ibu ${nama},\nKami dari Panitia ${keg} Bidang SMP DISDIKBUD Karanganyar.\n\n`;
+
+      const { value: messageBody } = await Swal.fire({
+        title: '<span class="fs-5 fw-bold"><i class="bi bi-whatsapp text-success me-2"></i>Kirim Pesan via R.A.D.I.T.</span>',
+        html: `
+          <div class="text-start">
+            <div class="p-2.5 rounded-3 bg-light border mb-2 small">
+              <div class="fw-bold text-dark">${escapeHtml(nama)}</div>
+              <div class="text-muted">${escapeHtml(sekolah)} • <span class="font-monospace">${escapeHtml(rawWa)}</span></div>
+            </div>
+            <label for="swalWaAdminMsg" class="form-label small fw-bold mb-1">Isi Pesan Berita:</label>
+            <textarea id="swalWaAdminMsg" class="form-control form-control-sm" rows="6" placeholder="Tambahkan isi berita atau informasi untuk peserta...">${escapeHtml(defaultMsg)}</textarea>
+            <div class="mt-2 p-2 rounded-3 border border-success-subtle small" style="background:#f0fdf4; font-size:0.75rem;">
+              <div class="fw-bold text-success-emphasis"><i class="bi bi-robot me-1"></i>Footer Otomatis R.A.D.I.T.:</div>
+              <div class="text-muted mt-0.5">
+                <strong>R.A.D.I.T.</strong> <em>(Robot Asisten Data dan Informasi Terpusat)</em> — Bidang SMP DISDIKBUD Kabupaten Karanganyar.<br>
+                <em>Pesan ini dikirim secara otomatis melalui layanan asisten informasi. Mohon tidak membalas pesan ini secara langsung; apabila memerlukan bantuan lebih lanjut, silakan menghubungi panitia kegiatan terkait.</em>
+              </div>
+            </div>
+          </div>
+        `,
+        showCancelButton: true,
+        confirmButtonText: '<i class="bi bi-send-fill me-1"></i> Kirim via R.A.D.I.T.',
+        cancelButtonText: 'Batal',
+        confirmButtonColor: '#198754',
+        focusConfirm: false,
+        didOpen: () => {
+          const ta = document.getElementById("swalWaAdminMsg");
+          if (ta) {
+            ta.focus();
+            ta.setSelectionRange(ta.value.length, ta.value.length);
+          }
+        },
+        preConfirm: () => {
+          const val = (document.getElementById("swalWaAdminMsg")?.value || "").trim();
+          if (!val) {
+            Swal.showValidationMessage("Isi pesan berita tidak boleh kosong.");
+            return false;
+          }
+          return val;
+        }
+      });
+
+      if (!messageBody) return;
+
+      Swal.fire({
+        title: "Mengirim via R.A.D.I.T....",
+        text: `Sedang mengirim pesan ke ${nama} (${rawWa})...`,
+        allowOutsideClick: false,
+        didOpen: () => Swal.showLoading()
+      });
+
+      try {
+        const res = await callGasApi("sendWaAdmin", {
+          pin: currentAdminPin,
+          noWa: rawWa,
+          text: messageBody
+        });
+        if (res && res.success) {
+          Swal.fire({
+            icon: "success",
+            title: "Pesan Terkirim!",
+            text: `Pesan berhasil dikirim oleh R.A.D.I.T. ke ${nama} (${rawWa}).`,
+            confirmButtonColor: "#198754"
+          });
+        } else {
+          Swal.fire({
+            icon: "error",
+            title: "Gagal Mengirim",
+            text: (res && res.message) || "Gagal mengirim pesan melalui WAHA R.A.D.I.T."
+          });
+        }
+      } catch (err) {
+        Swal.fire({
+          icon: "error",
+          title: "Gangguan Koneksi",
+          text: "Gagal menghubungi server saat mengirim pesan WhatsApp."
+        });
+      }
     }
 
     /**

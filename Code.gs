@@ -720,6 +720,12 @@ function handleApiRequest_(action, payload) {
     case "testGemini":
       return testGeminiConnection();
 
+    case "sendWaRegistration":
+      return sendWaRegistration(payload);
+
+    case "sendWaAdmin":
+      return sendWaAdmin(payload);
+
     case "setupDatabase":
     case "runMigration":
       const resMigration = JALANKAN_SETUP_DATABASE_MULTI_KEGIATAN();
@@ -4695,4 +4701,133 @@ function scanSpjTemplateWithGemini(templateId, docName, fileType, cellGrid, pin)
   } catch (err) {
     return { success: false, message: "Terjadi kesalahan saat memindai dengan Gemini: " + err.message };
   }
+}
+
+/**
+ * =========================================================================
+ * INTEGRASI WHATSAPP GATEWAY WAHA - R.A.D.I.T.
+ * (Robot Asisten Data dan Informasi Terpusat)
+ * Konfigurasi diambil dari Script Properties:
+ * - WAHA_BASE_URL
+ * - WAHA_API_KEY
+ * - WAHA_SESSION
+ * =========================================================================
+ */
+function getWahaConfig_() {
+  const props = PropertiesService.getScriptProperties();
+  const baseUrl = String(props.getProperty("WAHA_BASE_URL") || "").trim().replace(/\/+$/, "");
+  const apiKey = String(props.getProperty("WAHA_API_KEY") || "").trim();
+  const session = String(props.getProperty("WAHA_SESSION") || "").trim();
+  if (!baseUrl || !apiKey || !session) {
+    return {
+      ok: false,
+      message: "Konfigurasi WAHA (WAHA_BASE_URL, WAHA_API_KEY, WAHA_SESSION) belum lengkap di Script Properties Apps Script."
+    };
+  }
+  return { ok: true, baseUrl: baseUrl, apiKey: apiKey, session: session };
+}
+
+function formatWaChatId_(rawPhone) {
+  let digits = String(rawPhone || "").replace(/[^0-9]/g, "");
+  if (!digits || digits.length < 9) return "";
+  if (digits.startsWith("0")) {
+    digits = "62" + digits.slice(1);
+  } else if (digits.startsWith("8")) {
+    digits = "62" + digits;
+  }
+  return digits + "@c.us";
+}
+
+function appendRaditFooter_(text) {
+  const body = String(text || "").trim();
+  if (!body) return "";
+  if (body.indexOf("R.A.D.I.T.") !== -1) return body;
+  return (
+    body +
+    "\n\n────────────────────────\n" +
+    "*R.A.D.I.T.* _(Robot Asisten Data dan Informasi Terpusat)_\n" +
+    "Bidang SMP – DISDIKBUD Kabupaten Karanganyar\n" +
+    "_Pesan ini dikirim secara otomatis melalui layanan asisten informasi. Mohon tidak membalas pesan ini secara langsung; apabila memerlukan bantuan lebih lanjut, silakan menghubungi panitia kegiatan terkait._"
+  );
+}
+
+function sendViaWaha_(chatId, text, imageBase64, mimeType, filename) {
+  const cfg = getWahaConfig_();
+  if (!cfg.ok) return { success: false, message: cfg.message };
+
+  const hasImage = Boolean(imageBase64 && String(imageBase64).trim());
+  const endpoint = cfg.baseUrl + (hasImage ? "/api/sendImage" : "/api/sendText");
+  const cleanB64 = hasImage ? String(imageBase64).replace(/^data:[^;]+;base64,/, "").trim() : "";
+
+  const bodyPayload = hasImage
+    ? {
+        session: cfg.session,
+        chatId: chatId,
+        file: {
+          mimetype: mimeType || "image/jpeg",
+          filename: filename || "E-Ticket.jpg",
+          data: cleanB64
+        },
+        caption: text
+      }
+    : {
+        session: cfg.session,
+        chatId: chatId,
+        text: text
+      };
+
+  try {
+    const res = UrlFetchApp.fetch(endpoint, {
+      method: "post",
+      contentType: "application/json",
+      headers: { "X-Api-Key": cfg.apiKey },
+      payload: JSON.stringify(bodyPayload),
+      muteHttpExceptions: true
+    });
+    const code = res.getResponseCode();
+    const rawResp = res.getContentText();
+    if (code >= 200 && code < 300) {
+      return { success: true, message: "Pesan WhatsApp berhasil dikirim oleh R.A.D.I.T." };
+    }
+    Logger.log("WAHA Error (" + code + "): " + rawResp);
+    return {
+      success: false,
+      message: "Server WAHA menolak permintaan (HTTP " + code + "). Pastikan session R.A.D.I.T. aktif."
+    };
+  } catch (err) {
+    Logger.log("WAHA Exception: " + err.toString());
+    return {
+      success: false,
+      message: "Gagal terhubung ke server WAHA R.A.D.I.T.: " + err.message
+    };
+  }
+}
+
+function sendWaRegistration(payload) {
+  const p = payload || {};
+  const chatId = formatWaChatId_(p.noWa);
+  if (!chatId) {
+    return { success: false, message: "Nomor WhatsApp peserta tidak valid." };
+  }
+  const msg = appendRaditFooter_(p.text);
+  if (!msg) {
+    return { success: false, message: "Isi pesan tidak boleh kosong." };
+  }
+  return sendViaWaha_(chatId, msg, p.imageBase64, p.mimeType, p.filename);
+}
+
+function sendWaAdmin(payload) {
+  const p = payload || {};
+  const auth = verifyAdminPinWithGuard_(p.pin);
+  if (!auth.valid) return auth;
+
+  const chatId = formatWaChatId_(p.noWa);
+  if (!chatId) {
+    return { success: false, message: "Nomor WhatsApp peserta tidak valid." };
+  }
+  const msg = appendRaditFooter_(p.text);
+  if (!msg) {
+    return { success: false, message: "Isi pesan tidak boleh kosong." };
+  }
+  return sendViaWaha_(chatId, msg, p.imageBase64, p.mimeType, p.filename);
 }
