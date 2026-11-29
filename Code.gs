@@ -5101,6 +5101,7 @@ function findActiveParticipantsByPhone_(senderDigits) {
       golongan: String(row[9 + offset] || "-").trim(),
       pangkat: String(row[10 + offset] || "-").trim(),
       jabatan: String(row[11 + offset] || "-").trim(),
+      jenisKelamin: String(row[12 + offset] || "-").trim(),
       noWa: rowWaRaw,
       statusKehadiran: statusHadir,
       event: evObj,
@@ -5165,10 +5166,17 @@ function handleRaditWaInbound_(payload) {
     const certOn = String(ev.modulSertifikat || "OFF").trim().toUpperCase() === "ON";
     const certDownloadOn = String(ev.statusUnduhSertifikat || "KUNCI").trim().toUpperCase() === "BUKA";
 
+    const jk = String(m.jenisKelamin || "").trim().toUpperCase();
+    const gelar = (jk === "L" || jk.indexOf("LAKI") !== -1 || jk === "PRIA")
+      ? "Bapak"
+      : ((jk === "P" || jk.indexOf("PEREMPUAN") !== -1 || jk === "WANITA") ? "Ibu" : "Bapak/Ibu");
+
     return {
       nomorRegistrasi: m.regId,
       nomorUrutPendaftaran: m.noUrut,
+      sapaanResmi: gelar + " " + m.namaLengkap,
       namaPeserta: m.namaLengkap,
+      jenisKelamin: m.jenisKelamin,
       asalInstansi: m.namaSekolah,
       namaKegiatan: ev.namaKegiatan,
       tanggalPelaksanaan: ev.tanggalPelaksanaan,
@@ -5215,9 +5223,12 @@ function handleRaditWaInbound_(payload) {
     "  * Jika semua terpenuhi: berikan linkUnduhOtomatis dan beri tahu bahwa jika belum berhasil mengunduh silakan kabari R.A.D.I.T. lagi.\n" +
     "- LAPIS 2 (KENDALA UNDUH): Jika di riwayat chat Anda sudah memberikan link, lalu peserta membalas mengeluh tidak bisa download / tidak tahu cara download / sudah download tapi tidak keluar, tambahkan tag [ACTION:SEND_BIODATA_PDF] di baris paling akhir jika yang diminta adalah biodata (sistem akan langsung mengirimkan file PDF ke WA). Untuk sertifikat yang tetap terkendala, lanjutkan ke Lapis 3.\n" +
     "- LAPIS 3 (SETELAH FILE DIKIRIM MASIH TIDAK BISA): Jangan menyalahkan atau mengatakan file sudah ada di HP. Arahkan dengan sangat sopan agar peserta menghubungi Bidang SMP DISDIKBUD Kabupaten Karanganyar / panitia kegiatan secara langsung untuk dibantu.\n\n" +
-    "FORMAT WHATSAPP:\n" +
+    "FORMAT WHATSAPP & BAHASA RESMI:\n" +
+    "- Anda memahami pertanyaan dalam Bahasa Indonesia, Bahasa Jawa (ngoko maupun krama), serta bahasa santai sehari-hari.\n" +
+    "- Namun, SELALU jawab menggunakan Bahasa Indonesia yang resmi, baku, sopan, dan ramah.\n" +
+    "- WAJIB menyapa peserta menggunakan 'sapaanResmi' (contoh: 'Bapak ...' atau 'Ibu ...' diikuti nama lengkapnya), bukan sekadar 'Bapak/Ibu' tanpa nama.\n" +
     "- Gunakan format teks WhatsApp: *tebal* (satu bintang), _miring_ (underscore), dan poin rapi. DILARANG memakai format Markdown **dua bintang**.\n" +
-    "- Jawab ringkas, hangat, ramah, dan langsung menjawab semua pertanyaan peserta sekaligus.";
+    "- Jawab ringkas, jelas, resmi, dan langsung menjawab semua pertanyaan peserta sekaligus.";
 
   const userPrompt =
     "=== dataKepesertaanAnda ===\n" +

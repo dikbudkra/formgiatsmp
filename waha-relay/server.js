@@ -7,6 +7,8 @@ const GAS_WEBAPP_URL = String(process.env.GAS_WEBAPP_URL || "").trim();
 const GAS_WEBHOOK_SECRET = String(process.env.GAS_WEBHOOK_SECRET || "").trim();
 const RELAY_SECRET = String(process.env.RELAY_SECRET || "").trim();
 const PASSTHROUGH_WEBHOOK_URL = String(process.env.PASSTHROUGH_WEBHOOK_URL || "").trim();
+const WAHA_BASE_URL = String(process.env.WAHA_BASE_URL || "").trim().replace(/\/+$/, "");
+const WAHA_API_KEY = String(process.env.WAHA_API_KEY || "").trim();
 
 const ALLOWED_SESSIONS = String(process.env.ALLOWED_SESSIONS || "")
   .split(",")
@@ -43,6 +45,50 @@ function randomDebounceMs() {
 
 function normalizePhoneFromChatId(chatId) {
   return String(chatId || "").split("@")[0].replace(/[^0-9]/g, "");
+}
+
+async function resolveRealPhoneIfLid(session, chatId, payload) {
+  if (!chatId.endsWith("@lid")) {
+    return { resolvedChatId: chatId, senderPhone: normalizePhoneFromChatId(chatId) };
+  }
+
+  // 1. Cek apakah payload._data sudah menyertakan nomor HP asli
+  const altJid =
+    (payload._data && payload._data.key && payload._data.key.remoteJidAlt) ||
+    (payload._data && payload._data.senderPn) ||
+    "";
+  if (altJid && !String(altJid).endsWith("@lid")) {
+    const digits = normalizePhoneFromChatId(altJid);
+    if (digits) {
+      return { resolvedChatId: `${digits}@c.us`, senderPhone: digits };
+    }
+  }
+
+  // 2. Query WAHA /api/{session}/lids/{lid}
+  if (WAHA_BASE_URL && WAHA_API_KEY) {
+    try {
+      const url = `${WAHA_BASE_URL}/api/${encodeURIComponent(session)}/lids/${encodeURIComponent(chatId)}`;
+      const res = await fetch(url, {
+        method: "GET",
+        headers: { "X-Api-Key": WAHA_API_KEY }
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const pn = String((data && data.pn) || "").trim();
+        const digits = normalizePhoneFromChatId(pn);
+        if (digits) {
+          logInfo(`Resolved LID ${chatId} -> ${digits}@c.us`);
+          return { resolvedChatId: `${digits}@c.us`, senderPhone: digits };
+        }
+      } else {
+        logError(`WAHA LID lookup HTTP ${res.status} untuk ${chatId}`);
+      }
+    } catch (err) {
+      logError(`WAHA LID lookup gagal untuk ${chatId}`, err);
+    }
+  }
+
+  return { resolvedChatId: chatId, senderPhone: normalizePhoneFromChatId(chatId) };
 }
 
 function isAllowedPrivateChat(payload) {
@@ -123,22 +169,22 @@ async function flushBufferToGas(bufferKey) {
   }
 }
 
-function enqueueMessage(session, payload) {
-  const chatId = String(payload.from || payload.chatId || "").trim();
-  const senderPhone = normalizePhoneFromChatId(chatId);
+async function enqueueMessage(session, payload) {
+  const rawChatId = String(payload.from || payload.chatId || "").trim();
+  const { resolvedChatId, senderPhone } = await resolveRealPhoneIfLid(session, rawChatId, payload);
   const pushName = String((payload._data && payload._data.notifyName) || payload.pushName || "").trim();
   const text = extractMessageText(payload);
 
   if (!senderPhone || !text) return;
 
-  const bufferKey = `${session}:${chatId}`;
+  const bufferKey = `${session}:${resolvedChatId}`;
   const now = Date.now();
   let entry = pendingBuffers.get(bufferKey);
 
   if (!entry) {
     entry = {
       session,
-      chatId,
+      chatId: resolvedChatId,
       senderPhone,
       pushName,
       messages: [text],
