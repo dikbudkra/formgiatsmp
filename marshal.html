@@ -2698,9 +2698,15 @@
         if (lblActive) lblActive.innerText = curEv;
       }
 
-      document.querySelectorAll(".tab-pane").forEach(t => t.classList.add("d-none"));
+      document.querySelectorAll(".tab-pane").forEach(t => {
+        t.classList.add("d-none");
+        t.classList.remove("active");
+      });
       const target = document.getElementById(tabId);
-      if (target) target.classList.remove("d-none");
+      if (target) {
+        target.classList.remove("d-none");
+        target.classList.add("active");
+      }
 
       document.querySelectorAll(".nav-sidebar-link").forEach(l => l.classList.remove("active"));
       if (el) el.classList.add("active");
@@ -2822,7 +2828,7 @@
     }
 
     /**
-     * Smart Auto-Refresh 60 Detik (Khusus Menu Pantauan: Dashboard, Monitoring Sekolah, Rekap Kaos, Data Peserta)
+     * Smart Auto-Refresh 45 Detik (Khusus Menu Pantauan: Dashboard, Monitoring Sekolah, Rekap Kaos/Logistik, Data Peserta)
      */
     function startMarshalAutoRefresh() {
       if (marshalAutoRefreshTimer) clearInterval(marshalAutoRefreshTimer);
@@ -2835,7 +2841,7 @@
       ]);
 
       marshalAutoRefreshTimer = setInterval(() => {
-        if (!currentAdminPin) return;
+        if (!currentAdminPin || isRefreshingDashboard) return;
         const lockEl = document.getElementById("lockscreenOverlay");
         if (lockEl && lockEl.style.display !== "none") return;
         if (document.visibilityState !== "visible") return;
@@ -2847,11 +2853,11 @@
         if (["INPUT", "TEXTAREA", "SELECT"].includes(activeTag)) return;
 
         // Cek apakah tab yang sedang dibuka termasuk menu pantauan
-        const activeTab = document.querySelector(".tab-pane.active:not(.d-none)");
+        const activeTab = document.querySelector(".tab-pane:not(.d-none)");
         if (!activeTab || !monitoredTabs.has(activeTab.id)) return;
 
         refreshCurrentDashboard(false);
-      }, 60000);
+      }, 45000);
     }
 
     /**
