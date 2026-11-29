@@ -4751,7 +4751,7 @@ function formatWaChatId_(rawPhone) {
 function appendRaditFooter_(text) {
   const body = String(text || "").trim();
   if (!body) return "";
-  if (body.indexOf("R.A.D.I.T.") !== -1) return body;
+  if (body.indexOf("────────────────────────\n*R.A.D.I.T.*") !== -1) return body;
   return (
     body +
     "\n\n────────────────────────\n" +
