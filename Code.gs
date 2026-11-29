@@ -4801,7 +4801,7 @@ function postWahaEndpoint_(cfg, path, bodyPayload) {
   return { code: res.getResponseCode(), rawResp: res.getContentText() };
 }
 
-function sendViaWaha_(chatId, text, imageBase64, mimeType, filename, isPublic, pdfBase64, pdfFilename) {
+function sendViaWaha_(chatId, text, imageBase64, mimeType, filename, isPublic, pdfBase64, pdfFilename, pdfCaption) {
   const neutralFailMsg = "Mohon maaf, layanan pengiriman WhatsApp sedang tidak tersedia saat ini. Silakan langsung unduh Kartu E-Ticket atau Biodata melalui tombol yang tersedia.";
   const cfg = getWahaConfig_();
   if (!cfg.ok) {
@@ -4898,7 +4898,7 @@ function sendViaWaha_(chatId, text, imageBase64, mimeType, filename, isPublic, p
             filename: pdfFilename || "Biodata_Peserta.pdf",
             data: cleanPdfB64
           },
-          caption: "Berikut terlampir lembar *Biodata A4* resmi Anda. Silakan dicetak dan ditandatangani sebelum kegiatan."
+          caption: pdfCaption || "Berikut terlampir file *Biodata (PDF A4)* resmi Anda. Silakan dicetak dan dibubuhi tanda tangan sebelum diserahkan ke panitia."
         });
         if (pdfRes.code < 200 || pdfRes.code >= 300) {
           Logger.log("WAHA PDF Error (" + pdfRes.code + "): " + pdfRes.rawResp);
@@ -4949,7 +4949,7 @@ function sendWaRegistration(payload) {
   if (!msg) {
     return { success: false, message: "Isi pesan tidak boleh kosong." };
   }
-  return sendViaWaha_(chatId, msg, p.imageBase64, p.mimeType, p.filename, true, p.pdfBase64, p.pdfFilename);
+  return sendViaWaha_(chatId, msg, p.imageBase64, p.mimeType, p.filename, true, p.pdfBase64, p.pdfFilename, p.pdfCaption);
 }
 
 function sendWaAdmin(payload) {

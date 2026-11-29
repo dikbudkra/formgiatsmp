@@ -2650,9 +2650,14 @@
       const isBiodataOn = String(lastTicketData.modulBiodata || "").toUpperCase() !== "OFF" &&
         (!activeSelectedEvent || String(activeSelectedEvent.modulBiodata || "").toUpperCase() !== "OFF");
 
-      const penutup = isEticketOn
-        ? `_Simpan pesan dan kartu E-Ticket ini untuk ditunjukkan saat registrasi presensi di lokasi._`
-        : `_Simpan pesan ini sebagai bukti pendaftaran kegiatan._`;
+      let penutup = "_Simpan pesan ini sebagai bukti pendaftaran kegiatan resmi Anda._";
+      if (isEticketOn && isBiodataOn) {
+        penutup = "📎 _Bersama pesan ini kami kirimkan *Kartu E-Ticket* dan file *Biodata (PDF A4)* Anda. Simpan E-Ticket untuk registrasi presensi, serta cetak dan tandatangani Biodata untuk diserahkan kepada panitia di lokasi._";
+      } else if (isEticketOn) {
+        penutup = "📎 _Bersama pesan ini kami kirimkan *Kartu E-Ticket* Anda. Simpan gambar E-Ticket ini untuk ditunjukkan saat registrasi presensi di lokasi._";
+      } else if (isBiodataOn) {
+        penutup = "📎 _Bersama pesan ini kami kirimkan file *Biodata (PDF A4)* Anda. Silakan unduh, cetak, dan bubuhkan tanda tangan untuk diserahkan kepada panitia saat kegiatan._";
+      }
 
       const namaGiatHeader = String(lastTicketData.namaKegiatan || activeSelectedEvent?.namaKegiatan || "KEDINASAN").trim().toUpperCase();
       let text = `*BUKTI PENDAFTARAN KEGIATAN ${namaGiatHeader}*\n` +
@@ -2716,7 +2721,10 @@
           mimeType: imageBase64 ? "image/jpeg" : "",
           filename: imageBase64 ? `E-Ticket-${lastTicketData.regId || "Peserta"}.jpg` : "",
           pdfBase64: pdfBase64,
-          pdfFilename: pdfFilename
+          pdfFilename: pdfFilename,
+          pdfCaption: pdfBase64
+            ? `📄 _Terlampir file *Biodata (PDF A4)* atas nama ${lastTicketData.namaLengkap || "Peserta"}. Silakan dicetak dan dibubuhi tanda tangan sebelum diserahkan ke panitia._`
+            : ""
         });
 
         if (res && res.success) {
