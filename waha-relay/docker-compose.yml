@@ -1,0 +1,9 @@
+services:
+  radit-waha-relay:
+    build: .
+    container_name: radit-waha-relay
+    restart: unless-stopped
+    ports:
+      - "3100:3100"
+    env_file:
+      - .env

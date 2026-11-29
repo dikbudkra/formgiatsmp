@@ -1066,6 +1066,58 @@
     });
 
     /**
+     * Tangani Magic Link dari WhatsApp R.A.D.I.T. (?action=biodata|sertifikat&regId=...&eventId=...)
+     */
+    async function handleRaditMagicLink() {
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const action = String(params.get("action") || "").trim().toLowerCase();
+        const regId = String(params.get("regId") || "").trim();
+        const eventId = String(params.get("eventId") || "").trim();
+        if (!action || !regId) return;
+
+        if (action === "biodata") {
+          Swal.fire({
+            title: "Menyiapkan Biodata PDF...",
+            text: "Memproses unduhan otomatis untuk kode registrasi " + regId,
+            allowOutsideClick: false,
+            didOpen: () => Swal.showLoading()
+          });
+          const res = await callGasApi("searchParticipantForBiodata", { query: regId, eventId: eventId });
+          if (res && res.success && Array.isArray(res.participants) && res.participants.length > 0) {
+            window._searchedBiodataList = res.participants;
+            Swal.close();
+            if (typeof downloadBiodataFromSearchResult === "function") {
+              downloadBiodataFromSearchResult(0);
+            }
+          } else {
+            Swal.fire("Data Tidak Ditemukan", (res && res.message) || "Biodata tidak ditemukan atau modul sedang tidak aktif.", "warning");
+          }
+        } else if (action === "sertifikat") {
+          Swal.fire({
+            title: "Menyiapkan E-Sertifikat...",
+            text: "Memproses unduhan otomatis untuk kode registrasi " + regId,
+            allowOutsideClick: false,
+            didOpen: () => Swal.showLoading()
+          });
+          const res = await callGasApi("searchParticipantForCertificate", { query: regId, eventId: eventId });
+          if (res && res.success && Array.isArray(res.participants) && res.participants.length > 0 && res.participants[0].eligible) {
+            window._searchedCertList = res.participants;
+            window._activeCertMeta = res.event || null;
+            Swal.close();
+            if (typeof downloadPublicCertificate === "function") {
+              downloadPublicCertificate(0);
+            }
+          } else {
+            Swal.fire("Belum Dapat Diunduh", (res && res.message) || "Sertifikat belum tersedia atau syarat kehadiran belum terpenuhi.", "warning");
+          }
+        }
+      } catch (err) {
+        console.error("Magic link error:", err);
+      }
+    }
+
+    /**
      * Memuat Data Awal dari Backend GAS
      */
     async function loadInitialData() {
@@ -1089,6 +1141,9 @@
 
           // Update banner pengumuman jika saklar aktif
           updateAnnouncementBanner(currentSettings.MODUL_POPUP_INFO === "ON", currentSettings.POPUP_INFO_JUDUL, currentSettings.POPUP_INFO_PESAN);
+
+          // Tangani Magic Link dari WhatsApp R.A.D.I.T. (?action=biodata|sertifikat&regId=...&eventId=...)
+          handleRaditMagicLink();
         } else {
           showErrorAlert("Gagal memuat data dari server: " + (response.message || "Unknown error"));
         }
@@ -2280,10 +2335,18 @@
 
       const btnKirimWa = document.getElementById("btnModalKirimWa");
       if (btnKirimWa) {
-        btnKirimWa.disabled = false;
-        btnKirimWa.classList.remove("btn-secondary", "disabled");
-        btnKirimWa.classList.add("btn-success");
-        btnKirimWa.innerHTML = '<i class="bi bi-whatsapp me-1"></i> Kirim ke WhatsApp';
+        const isWaRegisterOn = String(currentSettings?.WA_SEND_ON_REGISTER || "ON").toUpperCase() === "ON";
+        if (!isWaRegisterOn) {
+          btnKirimWa.disabled = true;
+          btnKirimWa.classList.remove("btn-success");
+          btnKirimWa.classList.add("btn-secondary", "disabled");
+          btnKirimWa.innerHTML = '<i class="bi bi-whatsapp me-1"></i> Kirim WA Dinonaktifkan';
+        } else {
+          btnKirimWa.disabled = false;
+          btnKirimWa.classList.remove("btn-secondary", "disabled");
+          btnKirimWa.classList.add("btn-success");
+          btnKirimWa.innerHTML = '<i class="bi bi-whatsapp me-1"></i> Kirim ke WhatsApp';
+        }
       }
 
       // Tampilkan / Sembunyikan kotak QR & Link Grup WA
@@ -2673,6 +2736,7 @@
       }
 
       text += `\n` + penutup;
+      text += `\n\n💬 _Butuh informasi ulang seputar *nama kegiatan, hari/tanggal, tempat, nomor registrasi, biodata, atau status sertifikat*? Anda dapat langsung membalas pesan ini untuk bertanya kepada *R.A.D.I.T.*_`;
 
       let imageBase64 = "";
       if (isEticketOn && typeof renderNativeETicketCanvas === "function") {

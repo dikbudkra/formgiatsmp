@@ -48,7 +48,10 @@ const DEFAULT_APP_SETTINGS = {
   POPUP_INFO_PESAN: "Selamat datang di formulir pendaftaran kegiatan resmi Dinas Pendidikan dan Kebudayaan Kabupaten Karanganyar.",
   TANGGAL_PELAKSANAAN: "-",
   LOKASI_KEGIATAN: "-",
-  ADMIN_PIN: "L@wu1234%"
+  ADMIN_PIN: "L@wu1234%",
+  WA_SEND_ON_REGISTER: "ON",       // ON / OFF (Saklar 1: Kirim WA otomatis setelah pendaftaran)
+  WA_AUTO_REPLY_ENABLED: "ON",     // ON / OFF (Saklar 2: Balas otomatis R.A.D.I.T. untuk chat masuk)
+  PUBLIC_PORTAL_URL: "https://dikbudkra.github.io/formgiatsmp/"
 };
 
 // Master Daftar Sekolah Bawaan Karanganyar
@@ -725,6 +728,9 @@ function handleApiRequest_(action, payload) {
 
     case "sendWaAdmin":
       return sendWaAdmin(payload);
+
+    case "raditWaInbound":
+      return handleRaditWaInbound_(payload);
 
     case "setupDatabase":
     case "runMigration":
@@ -4751,7 +4757,7 @@ function appendRaditFooter_(text) {
     "\n\n────────────────────────\n" +
     "*R.A.D.I.T.* _(Robot Asisten Data dan Informasi Terpusat)_\n" +
     "Bidang SMP – DISDIKBUD Kabupaten Karanganyar\n" +
-    "_Pesan ini dikirim secara otomatis melalui layanan asisten informasi. Mohon tidak membalas pesan ini secara langsung; apabila memerlukan bantuan lebih lanjut, silakan menghubungi panitia kegiatan terkait._"
+    "_Pesan ini dikirim secara otomatis melalui layanan asisten informasi._"
   );
 }
 
@@ -4940,6 +4946,14 @@ function sendViaWaha_(chatId, text, imageBase64, mimeType, filename, isPublic, p
 }
 
 function sendWaRegistration(payload) {
+  const settings = getAppSettings();
+  if (String(settings.WA_SEND_ON_REGISTER || "ON").trim().toUpperCase() !== "ON") {
+    return {
+      success: false,
+      waUnavailable: true,
+      message: "Layanan kirim WhatsApp setelah pendaftaran sedang dinonaktifkan oleh panitia."
+    };
+  }
   const p = payload || {};
   const chatId = formatWaChatId_(p.noWa);
   if (!chatId) {
@@ -4966,4 +4980,287 @@ function sendWaAdmin(payload) {
     return { success: false, message: "Isi pesan tidak boleh kosong." };
   }
   return sendViaWaha_(chatId, msg, p.imageBase64, p.mimeType, p.filename, false);
+}
+
+/**
+ * =========================================================================
+ * INBOUND WHATSAPP GATEWAY R.A.D.I.T. (KHUSUS PESERTA KEGIATAN AKTIF)
+ * Menerima payload tergabung dari waha-relay/server.js (action: raditWaInbound)
+ * =========================================================================
+ */
+function normalizePhoneDigits_(rawPhone) {
+  let digits = String(rawPhone || "").replace(/[^0-9]/g, "");
+  if (!digits) return "";
+  if (digits.startsWith("0")) {
+    digits = "62" + digits.slice(1);
+  } else if (digits.startsWith("8")) {
+    digits = "62" + digits;
+  }
+  return digits;
+}
+
+function buildBiodataPdfBase64ForWa_(participant, eventInfo) {
+  try {
+    const safe = (v) => String(v || "-").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const html =
+      "<!DOCTYPE html><html><head><meta charset='utf-8'><style>" +
+      "body{font-family:Arial,Helvetica,sans-serif;padding:28px;color:#1e293b;font-size:12px;}" +
+      ".hdr{text-align:center;border-bottom:2px solid #1e3a8a;padding-bottom:10px;margin-bottom:18px;}" +
+      ".hdr h2{margin:0;color:#1e3a8a;font-size:16px;}" +
+      ".hdr p{margin:4px 0 0;font-size:11px;color:#475569;}" +
+      "table{width:100%;border-collapse:collapse;margin-top:10px;}" +
+      "td{padding:7px 8px;border:1px solid #cbd5e1;vertical-align:top;}" +
+      "td.lbl{width:34%;font-weight:bold;background:#f8fafc;}" +
+      ".ttd{margin-top:36px;text-align:right;padding-right:24px;}" +
+      "</style></head><body>" +
+      "<div class='hdr'>" +
+      "<h2>BIODATA PESERTA KEGIATAN</h2>" +
+      "<p>" + safe(eventInfo.namaKegiatan) + " — Bidang SMP DISDIKBUD Kab. Karanganyar</p>" +
+      "</div>" +
+      "<table>" +
+      "<tr><td class='lbl'>Kode Registrasi</td><td>" + safe(participant.regId) + " (No. Urut: " + safe(participant.noUrut) + ")</td></tr>" +
+      "<tr><td class='lbl'>Nama Lengkap</td><td>" + safe(participant.namaLengkap) + "</td></tr>" +
+      "<tr><td class='lbl'>Satuan Pendidikan / Instansi</td><td>" + safe(participant.namaSekolah) + "</td></tr>" +
+      "<tr><td class='lbl'>NIP / Status Kepegawaian</td><td>" + safe(participant.nip) + " (" + safe(participant.statusKepegawaian) + ")</td></tr>" +
+      "<tr><td class='lbl'>Pangkat / Golongan</td><td>" + safe(participant.pangkat) + " / " + safe(participant.golongan) + "</td></tr>" +
+      "<tr><td class='lbl'>Jabatan</td><td>" + safe(participant.jabatan) + "</td></tr>" +
+      "<tr><td class='lbl'>No. WhatsApp</td><td>" + safe(participant.noWa) + "</td></tr>" +
+      "<tr><td class='lbl'>Tanggal &amp; Tempat</td><td>" + safe(eventInfo.tanggalPelaksanaan) + " | " + safe(eventInfo.lokasiKegiatan) + "</td></tr>" +
+      "</table>" +
+      "<div class='ttd'><p>Karanganyar, ..............................</p><p style='margin-top:52px;font-weight:bold;'>" + safe(participant.namaLengkap) + "</p></div>" +
+      "</body></html>";
+
+    const blob = Utilities.newBlob(html, "text/html", "biodata.html").getAs("application/pdf");
+    return Utilities.base64Encode(blob.getBytes());
+  } catch (err) {
+    Logger.log("buildBiodataPdfBase64ForWa_ error: " + err.toString());
+    return "";
+  }
+}
+
+function findActiveParticipantsByPhone_(senderDigits) {
+  const allEvents = getAllEventsForAdminInternal_();
+  const activeEvents = allEvents.filter(ev =>
+    String(ev.statusForm || "").trim().toUpperCase() === "BUKA" &&
+    String(ev.namaKegiatan || "").trim().toUpperCase() !== "KEGIATAN BIDANG SMP"
+  );
+
+  if (activeEvents.length === 0) {
+    return { hasActiveEvent: false, matches: [] };
+  }
+
+  const activeByName = {};
+  activeEvents.forEach(ev => {
+    activeByName[String(ev.namaKegiatan || "").trim().toLowerCase()] = ev;
+  });
+
+  const ss = getSpreadsheet_();
+  const sheet = ss.getSheetByName(SHEET_PESERTA);
+  if (!sheet || sheet.getLastRow() <= 1) {
+    return { hasActiveEvent: true, matches: [] };
+  }
+
+  const data = sheet.getDataRange().getValues();
+  const headerRow = data[0].map(h => String(h).trim().toLowerCase());
+  const hasKegiatanCol = headerRow.includes("nama kegiatan");
+  const idxHadir = headerRow.findIndex(h => h.includes("status kehadiran") || h.includes("kehadiran"));
+  const offset = hasKegiatanCol ? 1 : 0;
+
+  const eventCounters = {};
+  const matches = [];
+
+  for (let i = 1; i < data.length; i++) {
+    const row = data[i];
+    const rowKeg = hasKegiatanCol ? String(row[2] || "").trim() : activeEvents[0].namaKegiatan;
+    const kegKey = rowKeg.toLowerCase();
+    const evObj = activeByName[kegKey];
+    if (!evObj) continue;
+
+    eventCounters[kegKey] = (eventCounters[kegKey] || 0) + 1;
+    const noUrut = eventCounters[kegKey];
+
+    const rowWaRaw = String(row[hasKegiatanCol ? 16 : 14] || "").replace(/^'/, "").trim();
+    const rowWaDigits = normalizePhoneDigits_(rowWaRaw);
+    if (!rowWaDigits || rowWaDigits !== senderDigits) continue;
+
+    const isEticketOn = String(evObj.modulEticketPresensi || "ON").trim().toUpperCase() === "ON";
+    const statusHadir = !isEticketOn
+      ? "HADIR"
+      : (idxHadir !== -1 ? String(row[idxHadir] || "BELUM HADIR").trim().toUpperCase() : String(row[hasKegiatanCol ? 20 : 18] || "BELUM HADIR").trim().toUpperCase());
+
+    const requireHadir = isEticketOn && String(evObj.kriteriaUnduhSertifikat || "HADIR").trim().toUpperCase() !== "SEMUA";
+    const eligibleCert = !requireHadir || statusHadir === "HADIR";
+
+    matches.push({
+      noUrut: noUrut,
+      regId: String(row[1] || "-").trim(),
+      namaLengkap: String(row[6 + offset] || "-").trim(),
+      namaSekolah: String(row[2 + offset] || "-").trim(),
+      statusKepegawaian: String(row[7 + offset] || "-").trim(),
+      nip: String(row[8 + offset] || "-").replace(/^'/, "").trim(),
+      golongan: String(row[9 + offset] || "-").trim(),
+      pangkat: String(row[10 + offset] || "-").trim(),
+      jabatan: String(row[11 + offset] || "-").trim(),
+      noWa: rowWaRaw,
+      statusKehadiran: statusHadir,
+      event: evObj,
+      eligibleCert: eligibleCert
+    });
+  }
+
+  return { hasActiveEvent: true, matches: matches };
+}
+
+function handleRaditWaInbound_(payload) {
+  const p = payload || {};
+  const props = PropertiesService.getScriptProperties();
+  const expectedSecret = String(props.getProperty("WA_WEBHOOK_SECRET") || "").trim();
+  const incomingSecret = String(p.webhookSecret || "").trim();
+
+  if (!expectedSecret || incomingSecret !== expectedSecret) {
+    return { success: false, message: "Unauthorized WA webhook." };
+  }
+
+  const settings = getAppSettings();
+  if (String(settings.WA_AUTO_REPLY_ENABLED || "ON").trim().toUpperCase() !== "ON") {
+    return { success: true, ignored: true, reason: "auto_reply_off" };
+  }
+
+  const senderDigits = normalizePhoneDigits_(p.senderPhone || p.chatId);
+  const chatId = String(p.chatId || "").trim() || formatWaChatId_(senderDigits);
+  const questionText = String(p.text || "").trim();
+
+  if (!senderDigits || !chatId || !questionText) {
+    return { success: true, ignored: true, reason: "empty_payload" };
+  }
+
+  // Rate limiting sederhana per nomor peserta (maks 8 pesan per 5 menit)
+  const cache = CacheService.getScriptCache();
+  const rlKey = "WA_INBOUND_RL_" + senderDigits;
+  const rlCount = parseInt(cache.get(rlKey) || "0", 10) || 0;
+  if (rlCount >= 8) {
+    return { success: true, ignored: true, reason: "rate_limited" };
+  }
+
+  // Aturan ketat: hanya aktif saat ada kegiatan BUKA & hanya nomor peserta kegiatan aktif
+  const lookup = findActiveParticipantsByPhone_(senderDigits);
+  if (!lookup.hasActiveEvent) {
+    return { success: true, ignored: true, reason: "no_active_event" };
+  }
+  if (!lookup.matches || lookup.matches.length === 0) {
+    return { success: true, ignored: true, reason: "not_registered_in_active_event" };
+  }
+
+  const apiKey = getGeminiApiKey_();
+  if (!apiKey) {
+    return { success: false, message: "GEMINI_API_KEY belum disetel." };
+  }
+
+  const portalBase = String(settings.PUBLIC_PORTAL_URL || DEFAULT_APP_SETTINGS.PUBLIC_PORTAL_URL).trim().replace(/\/+$/, "") + "/";
+
+  // Bangun konteks terisolasi HANYA untuk peserta yang nomor WA-nya cocok
+  const personalProfiles = lookup.matches.map(m => {
+    const ev = m.event;
+    const biodataOn = String(ev.modulBiodata || "ON").trim().toUpperCase() === "ON";
+    const certOn = String(ev.modulSertifikat || "OFF").trim().toUpperCase() === "ON";
+    const certDownloadOn = String(ev.statusUnduhSertifikat || "KUNCI").trim().toUpperCase() === "BUKA";
+
+    return {
+      nomorRegistrasi: m.regId,
+      nomorUrutPendaftaran: m.noUrut,
+      namaPeserta: m.namaLengkap,
+      asalInstansi: m.namaSekolah,
+      namaKegiatan: ev.namaKegiatan,
+      tanggalPelaksanaan: ev.tanggalPelaksanaan,
+      tempatPelaksanaan: ev.lokasiKegiatan,
+      statusKehadiran: m.statusKehadiran,
+      biodata: {
+        statusModul: biodataOn ? "ON" : "OFF",
+        linkUnduhOtomatis: biodataOn ? `${portalBase}?action=biodata&regId=${encodeURIComponent(m.regId)}&eventId=${encodeURIComponent(ev.idKegiatan)}` : null
+      },
+      sertifikat: {
+        statusModul: certOn ? "ON" : "OFF",
+        statusDownload: certDownloadOn ? "ON" : "OFF",
+        syaratTerpenuhi: m.eligibleCert,
+        linkUnduhOtomatis: (certOn && certDownloadOn && m.eligibleCert)
+          ? `${portalBase}?action=sertifikat&regId=${encodeURIComponent(m.regId)}&eventId=${encodeURIComponent(ev.idKegiatan)}`
+          : null
+      }
+    };
+  });
+
+  const histKey = "WA_CHAT_HIST_" + senderDigits;
+  let chatHistory = [];
+  try {
+    const rawHist = cache.get(histKey);
+    if (rawHist) chatHistory = JSON.parse(rawHist);
+  } catch (eHist) {
+    chatHistory = [];
+  }
+
+  const systemInstruction =
+    "Anda adalah R.A.D.I.T. (Robot Asisten Data dan Informasi Terpusat) milik Bidang SMP DISDIKBUD Kabupaten Karanganyar di layanan WhatsApp.\n\n" +
+    "ATURAN PRIVASI & CAKUPAN MUTLAK:\n" +
+    "1. Anda HANYA melayani peserta pemilik nomor WhatsApp ini berdasarkan data JSON 'dataKepesertaanAnda'.\n" +
+    "2. DILARANG KERAS menyebut atau membocorkan data peserta lain, statistik global, atau informasi di luar 'dataKepesertaanAnda'.\n" +
+    "3. Informasi yang BOLEH Anda berikan HANYA: nomor registrasi, nomor urut pendaftaran, nama kegiatan, tempat pelaksanaan, tanggal pelaksanaan, informasi/link biodata, dan informasi/link sertifikat.\n" +
+    "4. Jika peserta bertanya di luar topik kepesertaan (misal soal materi, berita, umum, atau menanyakan peserta lain), tolak dengan sangat sopan dan jelaskan bahwa R.A.D.I.T. hanya melayani informasi kepesertaan pribadi pada kegiatan aktif.\n" +
+    "5. Jika ada lebih dari 1 peserta pada data (karena didaftarkan dengan nomor WA yang sama), sebutkan daftarnya dan tanyakan mana yang ingin dicek.\n\n" +
+    "ATURAN BIODATA & SERTIFIKAT (ESKALASI 3 LAPIS):\n" +
+    "- BIODATA: Jika statusModul === 'OFF', sampaikan dengan sopan bahwa fitur biodata belum diaktifkan. Jika 'ON', berikan linkUnduhOtomatis dan beri tahu: 'Apabila belum berhasil mengunduh melalui tautan tersebut, silakan kabari R.A.D.I.T. lagi ya.'\n" +
+    "- SERTIFIKAT:\n" +
+    "  * Jika statusModul === 'OFF': jawab dengan sopan bahwa Anda belum mengetahui apakah tersedia sertifikat atau tidak pada kegiatan ini.\n" +
+    "  * Jika statusModul === 'ON' tetapi statusDownload === 'OFF': jawab bahwa sertifikat tersedia, namun saat ini belum diperbolehkan untuk dikirim/diunduh.\n" +
+    "  * Jika statusModul === 'ON' dan statusDownload === 'ON' tetapi syaratTerpenuhi === false: jelaskan dengan sopan bahwa sertifikat hanya dapat diunduh setelah presensi kehadiran tercatat HADIR.\n" +
+    "  * Jika semua terpenuhi: berikan linkUnduhOtomatis dan beri tahu bahwa jika belum berhasil mengunduh silakan kabari R.A.D.I.T. lagi.\n" +
+    "- LAPIS 2 (KENDALA UNDUH): Jika di riwayat chat Anda sudah memberikan link, lalu peserta membalas mengeluh tidak bisa download / tidak tahu cara download / sudah download tapi tidak keluar, tambahkan tag [ACTION:SEND_BIODATA_PDF] di baris paling akhir jika yang diminta adalah biodata (sistem akan langsung mengirimkan file PDF ke WA). Untuk sertifikat yang tetap terkendala, lanjutkan ke Lapis 3.\n" +
+    "- LAPIS 3 (SETELAH FILE DIKIRIM MASIH TIDAK BISA): Jangan menyalahkan atau mengatakan file sudah ada di HP. Arahkan dengan sangat sopan agar peserta menghubungi Bidang SMP DISDIKBUD Kabupaten Karanganyar / panitia kegiatan secara langsung untuk dibantu.\n\n" +
+    "FORMAT WHATSAPP:\n" +
+    "- Gunakan format teks WhatsApp: *tebal* (satu bintang), _miring_ (underscore), dan poin rapi. DILARANG memakai format Markdown **dua bintang**.\n" +
+    "- Jawab ringkas, hangat, ramah, dan langsung menjawab semua pertanyaan peserta sekaligus.";
+
+  const userPrompt =
+    "=== dataKepesertaanAnda ===\n" +
+    JSON.stringify(personalProfiles) + "\n\n" +
+    "=== PESAN PESERTA ===\n" +
+    questionText;
+
+  const aiRes = callGeminiAPI_(apiKey, userPrompt, systemInstruction, chatHistory, "fast");
+  if (!aiRes || !aiRes.success || !aiRes.answer) {
+    return { success: false, message: (aiRes && aiRes.message) || "Gagal mendapatkan respon Gemini." };
+  }
+
+  let replyText = String(aiRes.answer || "").trim();
+  const wantsPdfBiodata = replyText.indexOf("[ACTION:SEND_BIODATA_PDF]") !== -1;
+  replyText = replyText.replace(/\[ACTION:SEND_BIODATA_PDF\]/g, "").trim();
+
+  let pdfBase64 = "";
+  let pdfFilename = "";
+  if (wantsPdfBiodata && lookup.matches[0]) {
+    const m0 = lookup.matches[0];
+    if (String(m0.event.modulBiodata || "ON").toUpperCase() === "ON") {
+      pdfBase64 = buildBiodataPdfBase64ForWa_(m0, m0.event);
+      if (pdfBase64) {
+        const safeName = String(m0.namaLengkap || "Peserta").replace(/[^a-zA-Z0-9_-]/g, "_");
+        pdfFilename = "Biodata_" + safeName + ".pdf";
+      }
+    }
+  }
+
+  const finalMessage = appendRaditFooter_(replyText);
+  const sendRes = sendViaWaha_(chatId, finalMessage, "", "", "", true, pdfBase64, pdfFilename, finalMessage);
+
+  // Simpan memori percakapan singkat (maks 6 pesan = 3 giliran) & perbarui rate limit
+  cache.put(rlKey, String(rlCount + 1), 300);
+  const updatedHist = chatHistory.concat([
+    { role: "user", text: questionText },
+    { role: "model", text: replyText }
+  ]).slice(-6);
+  cache.put(histKey, JSON.stringify(updatedHist), 900);
+
+  return {
+    success: Boolean(sendRes && sendRes.success),
+    sentPdf: Boolean(pdfBase64),
+    message: (sendRes && sendRes.message) || "Diproses"
+  };
 }

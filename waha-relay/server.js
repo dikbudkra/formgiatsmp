@@ -1,0 +1,257 @@
+"use strict";
+
+const http = require("http");
+
+const PORT = parseInt(process.env.PORT || "3100", 10);
+const GAS_WEBAPP_URL = String(process.env.GAS_WEBAPP_URL || "").trim();
+const GAS_WEBHOOK_SECRET = String(process.env.GAS_WEBHOOK_SECRET || "").trim();
+const RELAY_SECRET = String(process.env.RELAY_SECRET || "").trim();
+const PASSTHROUGH_WEBHOOK_URL = String(process.env.PASSTHROUGH_WEBHOOK_URL || "").trim();
+
+const ALLOWED_SESSIONS = String(process.env.ALLOWED_SESSIONS || "")
+  .split(",")
+  .map((s) => s.trim())
+  .filter(Boolean);
+
+const DEBOUNCE_MIN_MS = parseInt(process.env.DEBOUNCE_MIN_MS || "20000", 10);
+const DEBOUNCE_MAX_MS = parseInt(process.env.DEBOUNCE_MAX_MS || "35000", 10);
+const MAX_WAIT_MS = parseInt(process.env.MAX_WAIT_MS || "45000", 10);
+const MAX_BODY_BYTES = 2 * 1024 * 1024; // 2 MB
+
+/** @type {Map<string, { session: string, chatId: string, senderPhone: string, pushName: string, messages: string[], firstAt: number, timer: NodeJS.Timeout }>} */
+const pendingBuffers = new Map();
+
+function logInfo(msg, extra) {
+  const ts = new Date().toISOString();
+  if (extra !== undefined) {
+    console.log(`[${ts}] [INFO] ${msg}`, extra);
+  } else {
+    console.log(`[${ts}] [INFO] ${msg}`);
+  }
+}
+
+function logError(msg, err) {
+  const ts = new Date().toISOString();
+  console.error(`[${ts}] [ERROR] ${msg}`, err && err.message ? err.message : err);
+}
+
+function randomDebounceMs() {
+  const min = Math.min(DEBOUNCE_MIN_MS, DEBOUNCE_MAX_MS);
+  const max = Math.max(DEBOUNCE_MIN_MS, DEBOUNCE_MAX_MS);
+  return min + Math.floor(Math.random() * (max - min + 1));
+}
+
+function normalizePhoneFromChatId(chatId) {
+  return String(chatId || "").split("@")[0].replace(/[^0-9]/g, "");
+}
+
+function isAllowedPrivateChat(payload) {
+  if (!payload || payload.fromMe === true) return false;
+  const chatId = String(payload.from || payload.chatId || "").trim();
+  if (!chatId) return false;
+  if (chatId.endsWith("@g.us")) return false;
+  if (chatId === "status@broadcast") return false;
+  if (chatId.endsWith("@newsletter")) return false;
+  return true;
+}
+
+function extractMessageText(payload) {
+  if (!payload) return "";
+  if (typeof payload.body === "string" && payload.body.trim()) {
+    return payload.body.trim();
+  }
+  if (payload._data && typeof payload._data.caption === "string" && payload._data.caption.trim()) {
+    return payload._data.caption.trim();
+  }
+  return "";
+}
+
+async function forwardPassthrough(rawBody) {
+  if (!PASSTHROUGH_WEBHOOK_URL) return;
+  try {
+    const res = await fetch(PASSTHROUGH_WEBHOOK_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: rawBody,
+      redirect: "follow"
+    });
+    if (!res.ok) {
+      logError(`Passthrough HTTP ${res.status}`);
+    }
+  } catch (err) {
+    logError("Passthrough forward failed", err);
+  }
+}
+
+async function flushBufferToGas(bufferKey) {
+  const entry = pendingBuffers.get(bufferKey);
+  if (!entry) return;
+  pendingBuffers.delete(bufferKey);
+
+  if (!GAS_WEBAPP_URL) {
+    logError("GAS_WEBAPP_URL belum disetel; pesan tidak diteruskan.", bufferKey);
+    return;
+  }
+
+  const combinedText = entry.messages.join("\n").trim();
+  if (!combinedText) return;
+
+  const gasPayload = {
+    action: "raditWaInbound",
+    webhookSecret: GAS_WEBHOOK_SECRET,
+    session: entry.session,
+    chatId: entry.chatId,
+    senderPhone: entry.senderPhone,
+    pushName: entry.pushName,
+    text: combinedText,
+    messageCount: entry.messages.length,
+    timestamp: new Date().toISOString()
+  };
+
+  try {
+    logInfo(`Mengirim ${entry.messages.length} pesan tergabung dari ${entry.senderPhone} ke Code.gs`);
+    const res = await fetch(GAS_WEBAPP_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(gasPayload),
+      redirect: "follow"
+    });
+    const textResp = await res.text();
+    logInfo(`Respon Code.gs (${res.status}) untuk ${entry.senderPhone}: ${textResp.slice(0, 200)}`);
+  } catch (err) {
+    logError(`Gagal mengirim ke Code.gs untuk ${entry.senderPhone}`, err);
+  }
+}
+
+function enqueueMessage(session, payload) {
+  const chatId = String(payload.from || payload.chatId || "").trim();
+  const senderPhone = normalizePhoneFromChatId(chatId);
+  const pushName = String((payload._data && payload._data.notifyName) || payload.pushName || "").trim();
+  const text = extractMessageText(payload);
+
+  if (!senderPhone || !text) return;
+
+  const bufferKey = `${session}:${chatId}`;
+  const now = Date.now();
+  let entry = pendingBuffers.get(bufferKey);
+
+  if (!entry) {
+    entry = {
+      session,
+      chatId,
+      senderPhone,
+      pushName,
+      messages: [text],
+      firstAt: now,
+      timer: null
+    };
+    pendingBuffers.set(bufferKey, entry);
+  } else {
+    clearTimeout(entry.timer);
+    entry.messages.push(text);
+    if (pushName && !entry.pushName) entry.pushName = pushName;
+  }
+
+  const elapsed = now - entry.firstAt;
+  const remainingMax = Math.max(1000, MAX_WAIT_MS - elapsed);
+  const delayMs = Math.min(randomDebounceMs(), remainingMax);
+
+  entry.timer = setTimeout(() => {
+    flushBufferToGas(bufferKey);
+  }, delayMs);
+
+  logInfo(`Buffer [${bufferKey}] (${entry.messages.length} pesan), akan diproses dalam ${Math.round(delayMs / 1000)}s`);
+}
+
+function handleWebhook(req, res) {
+  if (RELAY_SECRET) {
+    const incomingSecret = String(req.headers["x-relay-secret"] || "").trim();
+    if (incomingSecret !== RELAY_SECRET) {
+      res.writeHead(401, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: false, message: "Unauthorized" }));
+      return;
+    }
+  }
+
+  let body = "";
+  let totalBytes = 0;
+
+  req.on("data", (chunk) => {
+    totalBytes += chunk.length;
+    if (totalBytes > MAX_BODY_BYTES) {
+      res.writeHead(413, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: false, message: "Payload too large" }));
+      req.destroy();
+      return;
+    }
+    body += chunk.toString("utf8");
+  });
+
+  req.on("end", () => {
+    // Balas 200 OK secepat mungkin agar WAHA tidak melakukan retry
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ ok: true, status: "accepted" }));
+
+    let parsed;
+    try {
+      parsed = JSON.parse(body || "{}");
+    } catch (err) {
+      logError("JSON webhook tidak valid", err);
+      return;
+    }
+
+    const eventName = String(parsed.event || "").trim();
+    const session = String(parsed.session || "default").trim();
+    const payload = parsed.payload || {};
+
+    // Jika session bukan milik R.A.D.I.T., teruskan langsung tanpa debounce (jika PASSTHROUGH_WEBHOOK_URL diisi)
+    if (ALLOWED_SESSIONS.length > 0 && !ALLOWED_SESSIONS.includes(session)) {
+      forwardPassthrough(body);
+      return;
+    }
+
+    if (eventName !== "message" && eventName !== "message.any") {
+      return;
+    }
+
+    if (!isAllowedPrivateChat(payload)) {
+      return;
+    }
+
+    enqueueMessage(session, payload);
+  });
+}
+
+const server = http.createServer((req, res) => {
+  const reqPath = String(req.url || "/").split("?")[0];
+
+  if (req.method === "GET" && reqPath === "/health") {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(
+      JSON.stringify({
+        ok: true,
+        service: "radit-waha-relay",
+        activeBuffers: pendingBuffers.size,
+        uptimeSec: Math.round(process.uptime())
+      })
+    );
+    return;
+  }
+
+  if (req.method === "POST" && (reqPath === "/webhook" || reqPath === "/")) {
+    handleWebhook(req, res);
+    return;
+  }
+
+  res.writeHead(404, { "Content-Type": "application/json" });
+  res.end(JSON.stringify({ ok: false, message: "Not found" }));
+});
+
+server.listen(PORT, () => {
+  logInfo(`R.A.D.I.T. WAHA Relay berjalan di port ${PORT}`);
+  logInfo(
+    `Debounce: ${DEBOUNCE_MIN_MS}ms - ${DEBOUNCE_MAX_MS}ms (max wait ${MAX_WAIT_MS}ms) | Sessions: ${
+      ALLOWED_SESSIONS.length ? ALLOWED_SESSIONS.join(", ") : "ALL"
+    }`
+  );
+});
