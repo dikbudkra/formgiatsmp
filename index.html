@@ -2631,7 +2631,7 @@
     }
 
     /**
-     * Kirim Bukti Pendaftaran (+ Gambar E-Ticket jika aktif) langsung ke WhatsApp Peserta via R.A.D.I.T. (WAHA)
+     * Kirim Bukti Pendaftaran (+ Gambar E-Ticket & PDF Biodata jika aktif) langsung ke WhatsApp Peserta via R.A.D.I.T. (WAHA)
      */
     async function shareTicketToWhatsApp(withEticket = true) {
       if (!lastTicketData) return;
@@ -2644,21 +2644,23 @@
         return;
       }
 
-      const isEticketOn = (withEticket !== false) && (!activeSelectedEvent || activeSelectedEvent.modulEticketPresensi !== "OFF");
+      const isEticketOn = (withEticket !== false) &&
+        String(lastTicketData.modulEticketPresensi || lastTicketData.modulEticket || "").toUpperCase() !== "OFF" &&
+        (!activeSelectedEvent || activeSelectedEvent.modulEticketPresensi !== "OFF");
+      const isBiodataOn = String(lastTicketData.modulBiodata || "").toUpperCase() !== "OFF" &&
+        (!activeSelectedEvent || String(activeSelectedEvent.modulBiodata || "").toUpperCase() !== "OFF");
+
       const penutup = isEticketOn
         ? `_Simpan pesan dan kartu E-Ticket ini untuk ditunjukkan saat registrasi presensi di lokasi._`
         : `_Simpan pesan ini sebagai bukti pendaftaran kegiatan._`;
 
-      let text = `*BUKTI PENDAFTARAN KEGIATAN KEDINASAN*\n` +
-        `Bidang SMP DISDIKBUD Karanganyar\n\n`;
-
-      if (isEticketOn) {
-        text += `*ID Registrasi:* ${lastTicketData.regId || "-"}\n`;
-      }
-
-      text += `*Nama Peserta:* ${lastTicketData.namaLengkap || "-"}\n` +
-        `*Satuan Pendidikan:* ${lastTicketData.namaSekolah || "-"}\n` +
-        `*Kegiatan:* ${lastTicketData.namaKegiatan || "-"}\n`;
+      const namaGiatHeader = String(lastTicketData.namaKegiatan || activeSelectedEvent?.namaKegiatan || "KEDINASAN").trim().toUpperCase();
+      let text = `*BUKTI PENDAFTARAN KEGIATAN ${namaGiatHeader}*\n` +
+        `Bidang SMP DISDIKBUD Karanganyar\n\n` +
+        `*No. Urut Pendaftaran:* ${lastTicketData.noUrut || "-"}\n` +
+        `*Kode Registrasi:* ${lastTicketData.regId || "-"}\n` +
+        `*Nama Peserta:* ${lastTicketData.namaLengkap || "-"}\n` +
+        `*Satuan Pendidikan:* ${lastTicketData.namaSekolah || "-"}\n`;
 
       const isKaosOn = !activeSelectedEvent || activeSelectedEvent.modulKaos !== "OFF";
       if (isKaosOn && lastTicketData.ukuranKaos && lastTicketData.ukuranKaos !== "-") {
@@ -2679,6 +2681,25 @@
         }
       }
 
+      let pdfBase64 = "";
+      let pdfFilename = "";
+      if (isBiodataOn && typeof generateBiodataPdf === "function") {
+        try {
+          const doc = generateBiodataPdf(lastTicketData);
+          if (doc) {
+            const dataUri = doc.output("datauristring");
+            const b64Part = String(dataUri || "").split(",")[1] || "";
+            if (b64Part) {
+              pdfBase64 = b64Part;
+              const safeName = String(lastTicketData.namaLengkap || "Peserta").replace(/[^a-zA-Z0-9_-]/g, "_");
+              pdfFilename = `Biodata_${safeName}.pdf`;
+            }
+          }
+        } catch (err) {
+          console.warn("Gagal render PDF Biodata untuk WA:", err);
+        }
+      }
+
       Swal.fire({
         title: "Mengirim ke WhatsApp...",
         text: "Mohon tunggu sebentar, pesan sedang diproses.",
@@ -2693,17 +2714,23 @@
           text: text,
           imageBase64: imageBase64,
           mimeType: imageBase64 ? "image/jpeg" : "",
-          filename: imageBase64 ? `E-Ticket-${lastTicketData.regId || "Peserta"}.jpg` : ""
+          filename: imageBase64 ? `E-Ticket-${lastTicketData.regId || "Peserta"}.jpg` : "",
+          pdfBase64: pdfBase64,
+          pdfFilename: pdfFilename
         });
 
         if (res && res.success) {
           setWaSendButtonState("sent");
+          const sentItems = [];
+          if (imageBase64) sentItems.push("Kartu E-Ticket");
+          if (pdfBase64) sentItems.push("Biodata PDF");
+          const sentSummary = sentItems.length > 0
+            ? `${sentItems.join(" & ")} serta bukti pendaftaran telah berhasil dikirim ke WhatsApp (${targetWa}).`
+            : `Bukti pendaftaran telah berhasil dikirim ke WhatsApp (${targetWa}).`;
           Swal.fire({
             icon: "success",
             title: "Terkirim ke WhatsApp!",
-            text: imageBase64
-              ? `Kartu E-Ticket dan bukti pendaftaran telah berhasil dikirim ke WhatsApp (${targetWa}).`
-              : `Bukti pendaftaran telah berhasil dikirim ke WhatsApp (${targetWa}).`,
+            text: sentSummary,
             confirmButtonColor: "#1e3a8a"
           });
         } else {

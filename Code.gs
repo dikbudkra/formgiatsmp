@@ -2615,6 +2615,8 @@ function submitRegistration(formData) {
                             String(formData.kategoriUnit || "").toUpperCase() === "LAIN";
 
     const registeredList = getRegisteredSchoolList(settings.NAMA_KEGIATAN);
+    const activeCountForEvent = registeredList.reduce((acc, r) => acc + (Number(r.count) || 0), 0);
+    const noUrut = activeCountForEvent + 1;
 
     if (!isUnitKerjaLain) {
       const cleanNamaSekolah = cleanSekolah.toLowerCase();
@@ -2780,9 +2782,11 @@ function submitRegistration(formData) {
     return {
       success: true,
       regId: regId,
+      noUrut: noUrut,
       message: "Pendaftaran berhasil disimpan!",
       data: {
         regId: regId,
+        noUrut: noUrut,
         idKegiatan: settings.ID_KEGIATAN || "EVT-01",
         namaKegiatan: settings.NAMA_KEGIATAN,
         subKegiatan: settings.SUB_KEGIATAN || "",
@@ -4786,7 +4790,18 @@ function checkWahaSessionWorking_(cfg, cache) {
   return false;
 }
 
-function sendViaWaha_(chatId, text, imageBase64, mimeType, filename, isPublic) {
+function postWahaEndpoint_(cfg, path, bodyPayload) {
+  const res = UrlFetchApp.fetch(cfg.baseUrl + path, {
+    method: "post",
+    contentType: "application/json",
+    headers: { "X-Api-Key": cfg.apiKey },
+    payload: JSON.stringify(bodyPayload),
+    muteHttpExceptions: true
+  });
+  return { code: res.getResponseCode(), rawResp: res.getContentText() };
+}
+
+function sendViaWaha_(chatId, text, imageBase64, mimeType, filename, isPublic, pdfBase64, pdfFilename) {
   const neutralFailMsg = "Mohon maaf, layanan pengiriman WhatsApp sedang tidak tersedia saat ini. Silakan langsung unduh Kartu E-Ticket atau Biodata melalui tombol yang tersedia.";
   const cfg = getWahaConfig_();
   if (!cfg.ok) {
@@ -4836,37 +4851,60 @@ function sendViaWaha_(chatId, text, imageBase64, mimeType, filename, isPublic) {
       }
     }
 
-    const hasImage = Boolean(imageBase64 && String(imageBase64).trim());
-    const endpoint = cfg.baseUrl + (hasImage ? "/api/sendImage" : "/api/sendText");
-    const cleanB64 = hasImage ? String(imageBase64).replace(/^data:[^;]+;base64,/, "").trim() : "";
+    const cleanImgB64 = imageBase64 ? String(imageBase64).replace(/^data:[^;]+;base64,/, "").trim() : "";
+    const cleanPdfB64 = pdfBase64 ? String(pdfBase64).replace(/^data:[^;]+;base64,/, "").trim() : "";
+    const hasImage = Boolean(cleanImgB64);
+    const hasPdf = Boolean(cleanPdfB64);
 
-    const bodyPayload = hasImage
-      ? {
+    let firstResult;
+    if (hasImage) {
+      firstResult = postWahaEndpoint_(cfg, "/api/sendImage", {
+        session: cfg.session,
+        chatId: chatId,
+        file: {
+          mimetype: mimeType || "image/jpeg",
+          filename: filename || "E-Ticket.jpg",
+          data: cleanImgB64
+        },
+        caption: text
+      });
+    } else if (hasPdf) {
+      firstResult = postWahaEndpoint_(cfg, "/api/sendFile", {
+        session: cfg.session,
+        chatId: chatId,
+        file: {
+          mimetype: "application/pdf",
+          filename: pdfFilename || "Biodata_Peserta.pdf",
+          data: cleanPdfB64
+        },
+        caption: text
+      });
+    } else {
+      firstResult = postWahaEndpoint_(cfg, "/api/sendText", {
+        session: cfg.session,
+        chatId: chatId,
+        text: text
+      });
+    }
+
+    if (firstResult.code >= 200 && firstResult.code < 300) {
+      if (hasImage && hasPdf) {
+        Utilities.sleep(2000);
+        const pdfRes = postWahaEndpoint_(cfg, "/api/sendFile", {
           session: cfg.session,
           chatId: chatId,
           file: {
-            mimetype: mimeType || "image/jpeg",
-            filename: filename || "E-Ticket.jpg",
-            data: cleanB64
+            mimetype: "application/pdf",
+            filename: pdfFilename || "Biodata_Peserta.pdf",
+            data: cleanPdfB64
           },
-          caption: text
+          caption: "Berikut terlampir lembar *Biodata A4* resmi Anda. Silakan dicetak dan ditandatangani sebelum kegiatan."
+        });
+        if (pdfRes.code < 200 || pdfRes.code >= 300) {
+          Logger.log("WAHA PDF Error (" + pdfRes.code + "): " + pdfRes.rawResp);
         }
-      : {
-          session: cfg.session,
-          chatId: chatId,
-          text: text
-        };
+      }
 
-    const res = UrlFetchApp.fetch(endpoint, {
-      method: "post",
-      contentType: "application/json",
-      headers: { "X-Api-Key": cfg.apiKey },
-      payload: JSON.stringify(bodyPayload),
-      muteHttpExceptions: true
-    });
-    const code = res.getResponseCode();
-    const rawResp = res.getContentText();
-    if (code >= 200 && code < 300) {
       if (cache) {
         const nextCount = (parseInt(cache.get("WAHA_MIN_COUNT") || "0", 10) || 0) + 1;
         cache.put("WAHA_MIN_COUNT", String(nextCount), 60);
@@ -4875,7 +4913,7 @@ function sendViaWaha_(chatId, text, imageBase64, mimeType, filename, isPublic) {
       return { success: true, message: "Pesan WhatsApp berhasil dikirim oleh R.A.D.I.T." };
     }
 
-    Logger.log("WAHA Error (" + code + "): " + rawResp);
+    Logger.log("WAHA Error (" + firstResult.code + "): " + firstResult.rawResp);
     if (cache) {
       cache.remove("WAHA_SESSION_OK");
       cache.put("WAHA_CIRCUIT_DOWN", "1", 120);
@@ -4883,7 +4921,7 @@ function sendViaWaha_(chatId, text, imageBase64, mimeType, filename, isPublic) {
     return {
       success: false,
       waUnavailable: true,
-      message: isPublic ? neutralFailMsg : ("Server WAHA menolak permintaan (HTTP " + code + ").")
+      message: isPublic ? neutralFailMsg : ("Server WAHA menolak permintaan (HTTP " + firstResult.code + ").")
     };
   } catch (err) {
     Logger.log("WAHA Exception: " + err.toString());
@@ -4911,7 +4949,7 @@ function sendWaRegistration(payload) {
   if (!msg) {
     return { success: false, message: "Isi pesan tidak boleh kosong." };
   }
-  return sendViaWaha_(chatId, msg, p.imageBase64, p.mimeType, p.filename, true);
+  return sendViaWaha_(chatId, msg, p.imageBase64, p.mimeType, p.filename, true, p.pdfBase64, p.pdfFilename);
 }
 
 function sendWaAdmin(payload) {
