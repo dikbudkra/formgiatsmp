@@ -965,7 +965,7 @@
             <button type="button" id="btnModalUnduhBiodata" class="btn btn-outline-primary rounded-pill px-3.5 fw-bold shadow-sm" onclick="downloadBiodataPdf(lastTicketData)" title="Unduh Lembar Biodata Resmi Format A4">
               <i class="bi bi-file-earmark-person-fill me-1.5 text-primary"></i> Unduh Biodata (PDF A4)
             </button>
-            <button type="button" class="btn btn-success rounded-pill px-3" onclick="shareTicketToWhatsApp()">
+            <button type="button" id="btnModalKirimWa" class="btn btn-success rounded-pill px-3" onclick="shareTicketToWhatsApp()">
               <i class="bi bi-whatsapp me-1"></i> Kirim ke WhatsApp
             </button>
             <button type="button" class="btn btn-primary rounded-pill px-4" onclick="downloadTicketImage()">
@@ -2278,6 +2278,14 @@
       const isBiodataOn = (backendBiodata === "OFF" || eventBiodata === "OFF") ? false : true;
       if (btnBiodata) btnBiodata.classList.toggle("d-none", !isBiodataOn);
 
+      const btnKirimWa = document.getElementById("btnModalKirimWa");
+      if (btnKirimWa) {
+        btnKirimWa.disabled = false;
+        btnKirimWa.classList.remove("btn-secondary", "disabled");
+        btnKirimWa.classList.add("btn-success");
+        btnKirimWa.innerHTML = '<i class="bi bi-whatsapp me-1"></i> Kirim ke WhatsApp';
+      }
+
       // Tampilkan / Sembunyikan kotak QR & Link Grup WA
       const waBox = document.getElementById("eticketWaGroupBox");
       const waBtn = document.getElementById("eticketWaGroupBtn");
@@ -2606,14 +2614,32 @@
       }
     }
 
+    function setWaSendButtonState(state) {
+      const btn = document.getElementById("btnModalKirimWa");
+      if (!btn) return;
+      btn.disabled = true;
+      btn.classList.add("disabled");
+      if (state === "sent") {
+        btn.classList.remove("btn-secondary");
+        btn.classList.add("btn-success");
+        btn.innerHTML = '<i class="bi bi-check-circle-fill me-1"></i> Terkirim ke WhatsApp';
+      } else {
+        btn.classList.remove("btn-success");
+        btn.classList.add("btn-secondary");
+        btn.innerHTML = '<i class="bi bi-whatsapp me-1"></i> Kirim WA Tidak Tersedia';
+      }
+    }
+
     /**
      * Kirim Bukti Pendaftaran (+ Gambar E-Ticket jika aktif) langsung ke WhatsApp Peserta via R.A.D.I.T. (WAHA)
      */
     async function shareTicketToWhatsApp(withEticket = true) {
       if (!lastTicketData) return;
 
+      const neutralFailMsg = "Mohon maaf, layanan pengiriman WhatsApp sedang tidak tersedia saat ini. Silakan langsung unduh Kartu E-Ticket atau Biodata melalui tombol yang tersedia.";
       const targetWa = String(lastTicketData.noWa || "").trim();
       if (!targetWa || targetWa.replace(/[^0-9]/g, "").length < 9) {
+        setWaSendButtonState("failed");
         showErrorAlert("Nomor WhatsApp peserta tidak ditemukan atau tidak valid.");
         return;
       }
@@ -2654,8 +2680,8 @@
       }
 
       Swal.fire({
-        title: "Mengirim via R.A.D.I.T....",
-        text: "Sedang mengirimkan pesan WhatsApp langsung ke nomor Anda.",
+        title: "Mengirim ke WhatsApp...",
+        text: "Mohon tunggu sebentar, pesan sedang diproses.",
         allowOutsideClick: false,
         didOpen: () => Swal.showLoading()
       });
@@ -2671,19 +2697,32 @@
         });
 
         if (res && res.success) {
+          setWaSendButtonState("sent");
           Swal.fire({
             icon: "success",
             title: "Terkirim ke WhatsApp!",
             text: imageBase64
-              ? `Kartu E-Ticket dan bukti pendaftaran telah dikirim oleh R.A.D.I.T. ke nomor ${targetWa}.`
-              : `Bukti pendaftaran telah dikirim oleh R.A.D.I.T. ke nomor ${targetWa}.`,
+              ? `Kartu E-Ticket dan bukti pendaftaran telah berhasil dikirim ke WhatsApp (${targetWa}).`
+              : `Bukti pendaftaran telah berhasil dikirim ke WhatsApp (${targetWa}).`,
             confirmButtonColor: "#1e3a8a"
           });
         } else {
-          showErrorAlert((res && res.message) || "Gagal mengirim pesan WhatsApp melalui R.A.D.I.T.");
+          setWaSendButtonState("failed");
+          Swal.fire({
+            icon: "warning",
+            title: "Pengiriman WhatsApp Gagal",
+            text: neutralFailMsg,
+            confirmButtonColor: "#1e3a8a"
+          });
         }
       } catch (err) {
-        showErrorAlert("Gangguan koneksi saat menghubungi layanan WhatsApp R.A.D.I.T.");
+        setWaSendButtonState("failed");
+        Swal.fire({
+          icon: "warning",
+          title: "Pengiriman WhatsApp Gagal",
+          text: neutralFailMsg,
+          confirmButtonColor: "#1e3a8a"
+        });
       }
     }
 

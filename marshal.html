@@ -5335,6 +5335,38 @@
         didOpen: () => Swal.showLoading()
       });
 
+      const fullFallbackMsg =
+        messageBody +
+        `\n\n────────────────────────\n` +
+        `*R.A.D.I.T.* _(Robot Asisten Data dan Informasi Terpusat)_\n` +
+        `Bidang SMP – DISDIKBUD Kabupaten Karanganyar\n` +
+        `_Pesan ini dikirim secara otomatis melalui layanan asisten informasi. Mohon tidak membalas pesan ini secara langsung; apabila memerlukan bantuan lebih lanjut, silakan menghubungi panitia kegiatan terkait._`;
+
+      let waNum = digitsWa;
+      if (waNum.startsWith("0")) {
+        waNum = "62" + waNum.slice(1);
+      } else if (waNum.startsWith("8")) {
+        waNum = "62" + waNum;
+      }
+      const fallbackUrl = `https://wa.me/${waNum}?text=${encodeURIComponent(fullFallbackMsg)}`;
+
+      const triggerWaFallback = (reasonText) => {
+        window.open(fallbackUrl, "_blank");
+        Swal.fire({
+          icon: "warning",
+          title: "R.A.D.I.T. Tidak Aktif — Dialihkan ke WA",
+          html: `<p class="small text-muted mb-2">${escapeHtml(reasonText)}</p><p class="small mb-0">Aplikasi WhatsApp / WA Web telah dibuka dengan pesan Anda. Jika tab tidak terbuka otomatis, klik tombol di bawah:</p>`,
+          showCancelButton: true,
+          confirmButtonText: '<i class="bi bi-whatsapp me-1"></i> Buka WhatsApp',
+          cancelButtonText: 'Tutup',
+          confirmButtonColor: '#198754'
+        }).then((resAlert) => {
+          if (resAlert.isConfirmed) {
+            window.open(fallbackUrl, "_blank");
+          }
+        });
+      };
+
       try {
         const res = await callGasApi("sendWaAdmin", {
           pin: currentAdminPin,
@@ -5349,18 +5381,10 @@
             confirmButtonColor: "#198754"
           });
         } else {
-          Swal.fire({
-            icon: "error",
-            title: "Gagal Mengirim",
-            text: (res && res.message) || "Gagal mengirim pesan melalui WAHA R.A.D.I.T."
-          });
+          triggerWaFallback((res && res.message) || "Layanan WAHA R.A.D.I.T. sedang tidak aktif.");
         }
       } catch (err) {
-        Swal.fire({
-          icon: "error",
-          title: "Gangguan Koneksi",
-          text: "Gagal menghubungi server saat mengirim pesan WhatsApp."
-        });
+        triggerWaFallback("Gagal menghubungi server R.A.D.I.T.");
       }
     }
 

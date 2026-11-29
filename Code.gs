@@ -4751,32 +4751,112 @@ function appendRaditFooter_(text) {
   );
 }
 
-function sendViaWaha_(chatId, text, imageBase64, mimeType, filename) {
-  const cfg = getWahaConfig_();
-  if (!cfg.ok) return { success: false, message: cfg.message };
-
-  const hasImage = Boolean(imageBase64 && String(imageBase64).trim());
-  const endpoint = cfg.baseUrl + (hasImage ? "/api/sendImage" : "/api/sendText");
-  const cleanB64 = hasImage ? String(imageBase64).replace(/^data:[^;]+;base64,/, "").trim() : "";
-
-  const bodyPayload = hasImage
-    ? {
-        session: cfg.session,
-        chatId: chatId,
-        file: {
-          mimetype: mimeType || "image/jpeg",
-          filename: filename || "E-Ticket.jpg",
-          data: cleanB64
-        },
-        caption: text
+function checkWahaSessionWorking_(cfg, cache) {
+  if (cache && cache.get("WAHA_CIRCUIT_DOWN")) {
+    return false;
+  }
+  if (cache && cache.get("WAHA_SESSION_OK")) {
+    return true;
+  }
+  try {
+    const res = UrlFetchApp.fetch(cfg.baseUrl + "/api/sessions/" + encodeURIComponent(cfg.session), {
+      method: "get",
+      headers: { "X-Api-Key": cfg.apiKey },
+      muteHttpExceptions: true
+    });
+    const code = res.getResponseCode();
+    if (code >= 200 && code < 300) {
+      const json = JSON.parse(res.getContentText() || "{}");
+      const st = String(json.status || "").trim().toUpperCase();
+      if (st === "WORKING") {
+        if (cache) cache.put("WAHA_SESSION_OK", "1", 60);
+        return true;
       }
-    : {
-        session: cfg.session,
-        chatId: chatId,
-        text: text
-      };
+      Logger.log("WAHA Session status not WORKING: " + st);
+    } else {
+      Logger.log("WAHA Session check HTTP " + code);
+    }
+  } catch (err) {
+    Logger.log("WAHA Session check error: " + err.toString());
+  }
+  if (cache) {
+    cache.remove("WAHA_SESSION_OK");
+    cache.put("WAHA_CIRCUIT_DOWN", "1", 120);
+  }
+  return false;
+}
+
+function sendViaWaha_(chatId, text, imageBase64, mimeType, filename, isPublic) {
+  const neutralFailMsg = "Mohon maaf, layanan pengiriman WhatsApp sedang tidak tersedia saat ini. Silakan langsung unduh Kartu E-Ticket atau Biodata melalui tombol yang tersedia.";
+  const cfg = getWahaConfig_();
+  if (!cfg.ok) {
+    return { success: false, waUnavailable: true, message: isPublic ? neutralFailMsg : cfg.message };
+  }
+
+  let cache = null;
+  try {
+    cache = CacheService.getScriptCache();
+  } catch (eCache) {
+    cache = null;
+  }
+
+  if (!checkWahaSessionWorking_(cfg, cache)) {
+    return {
+      success: false,
+      waUnavailable: true,
+      message: isPublic ? neutralFailMsg : "Session R.A.D.I.T. sedang tidak aktif/terputus."
+    };
+  }
+
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(15000)) {
+    return {
+      success: false,
+      waUnavailable: true,
+      message: isPublic ? neutralFailMsg : "Antrean pengiriman WhatsApp sedang penuh."
+    };
+  }
 
   try {
+    if (cache) {
+      const minCount = parseInt(cache.get("WAHA_MIN_COUNT") || "0", 10) || 0;
+      if (minCount >= 15) {
+        return {
+          success: false,
+          waUnavailable: true,
+          message: isPublic ? neutralFailMsg : "Batas aman pengiriman per menit tercapai (15 pesan/menit)."
+        };
+      }
+
+      const lastSentAt = parseInt(cache.get("WAHA_LAST_SENT_AT") || "0", 10) || 0;
+      const minGapMs = 3000 + Math.floor(Math.random() * 2001); // 3 - 5 detik jeda acak anti-spam
+      const elapsed = Date.now() - lastSentAt;
+      if (lastSentAt > 0 && elapsed < minGapMs) {
+        Utilities.sleep(minGapMs - elapsed);
+      }
+    }
+
+    const hasImage = Boolean(imageBase64 && String(imageBase64).trim());
+    const endpoint = cfg.baseUrl + (hasImage ? "/api/sendImage" : "/api/sendText");
+    const cleanB64 = hasImage ? String(imageBase64).replace(/^data:[^;]+;base64,/, "").trim() : "";
+
+    const bodyPayload = hasImage
+      ? {
+          session: cfg.session,
+          chatId: chatId,
+          file: {
+            mimetype: mimeType || "image/jpeg",
+            filename: filename || "E-Ticket.jpg",
+            data: cleanB64
+          },
+          caption: text
+        }
+      : {
+          session: cfg.session,
+          chatId: chatId,
+          text: text
+        };
+
     const res = UrlFetchApp.fetch(endpoint, {
       method: "post",
       contentType: "application/json",
@@ -4787,19 +4867,37 @@ function sendViaWaha_(chatId, text, imageBase64, mimeType, filename) {
     const code = res.getResponseCode();
     const rawResp = res.getContentText();
     if (code >= 200 && code < 300) {
+      if (cache) {
+        const nextCount = (parseInt(cache.get("WAHA_MIN_COUNT") || "0", 10) || 0) + 1;
+        cache.put("WAHA_MIN_COUNT", String(nextCount), 60);
+        cache.put("WAHA_LAST_SENT_AT", String(Date.now()), 60);
+      }
       return { success: true, message: "Pesan WhatsApp berhasil dikirim oleh R.A.D.I.T." };
     }
+
     Logger.log("WAHA Error (" + code + "): " + rawResp);
+    if (cache) {
+      cache.remove("WAHA_SESSION_OK");
+      cache.put("WAHA_CIRCUIT_DOWN", "1", 120);
+    }
     return {
       success: false,
-      message: "Server WAHA menolak permintaan (HTTP " + code + "). Pastikan session R.A.D.I.T. aktif."
+      waUnavailable: true,
+      message: isPublic ? neutralFailMsg : ("Server WAHA menolak permintaan (HTTP " + code + ").")
     };
   } catch (err) {
     Logger.log("WAHA Exception: " + err.toString());
+    if (cache) {
+      cache.remove("WAHA_SESSION_OK");
+      cache.put("WAHA_CIRCUIT_DOWN", "1", 120);
+    }
     return {
       success: false,
-      message: "Gagal terhubung ke server WAHA R.A.D.I.T.: " + err.message
+      waUnavailable: true,
+      message: isPublic ? neutralFailMsg : ("Gagal terhubung ke server WAHA R.A.D.I.T.: " + err.message)
     };
+  } finally {
+    try { lock.releaseLock(); } catch (e) {}
   }
 }
 
@@ -4813,7 +4911,7 @@ function sendWaRegistration(payload) {
   if (!msg) {
     return { success: false, message: "Isi pesan tidak boleh kosong." };
   }
-  return sendViaWaha_(chatId, msg, p.imageBase64, p.mimeType, p.filename);
+  return sendViaWaha_(chatId, msg, p.imageBase64, p.mimeType, p.filename, true);
 }
 
 function sendWaAdmin(payload) {
@@ -4829,5 +4927,5 @@ function sendWaAdmin(payload) {
   if (!msg) {
     return { success: false, message: "Isi pesan tidak boleh kosong." };
   }
-  return sendViaWaha_(chatId, msg, p.imageBase64, p.mimeType, p.filename);
+  return sendViaWaha_(chatId, msg, p.imageBase64, p.mimeType, p.filename, false);
 }
