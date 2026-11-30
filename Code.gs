@@ -5064,6 +5064,7 @@ function findActiveParticipantsByPhone_(senderDigits) {
   const headerRow = data[0].map(h => String(h).trim().toLowerCase());
   const hasKegiatanCol = headerRow.includes("nama kegiatan");
   const idxHadir = headerRow.findIndex(h => h.includes("status kehadiran") || h.includes("kehadiran"));
+  const idxMapel = headerRow.findIndex(h => h === "mapel");
   const offset = hasKegiatanCol ? 1 : 0;
 
   const eventCounters = {};
@@ -5102,7 +5103,13 @@ function findActiveParticipantsByPhone_(senderDigits) {
       pangkat: String(row[10 + offset] || "-").trim(),
       jabatan: String(row[11 + offset] || "-").trim(),
       jenisKelamin: String(row[12 + offset] || "-").trim(),
+      ukuranKaos: String(row[13 + offset] || "-").trim(),
+      panjangLengan: hasKegiatanCol ? String(row[15] || "-").trim() : "-",
       noWa: rowWaRaw,
+      riwayatPenyakit: String(row[hasKegiatanCol ? 17 : 15] || "-").trim(),
+      kontakDaruratNama: String(row[hasKegiatanCol ? 18 : 16] || "-").trim(),
+      kontakDaruratHp: String(row[hasKegiatanCol ? 19 : 17] || "-").replace(/^'/, "").trim(),
+      mapel: (idxMapel !== -1 && row[idxMapel]) ? String(row[idxMapel]).trim() : (String(row[11 + offset] || "").trim().toLowerCase().startsWith("guru ") ? String(row[11 + offset]).trim().slice(5).trim() : "-"),
       statusKehadiran: statusHadir,
       event: evObj,
       eligibleCert: eligibleCert
@@ -5171,17 +5178,54 @@ function handleRaditWaInbound_(payload) {
       ? "Bapak"
       : ((jk === "P" || jk.indexOf("PEREMPUAN") !== -1 || jk === "WANITA") ? "Ibu" : "Bapak/Ibu");
 
+    const hasVal = (v) => {
+      const s = String(v || "").trim();
+      return Boolean(s && s !== "-" && s.toLowerCase() !== "null" && s.toLowerCase() !== "undefined");
+    };
+
+    const dataIsianSaya = {
+      namaLengkap: m.namaLengkap,
+      satuanPendidikan: m.namaSekolah
+    };
+    if (hasVal(m.statusKepegawaian)) dataIsianSaya.statusKepegawaian = m.statusKepegawaian;
+    if (hasVal(m.nip)) dataIsianSaya.nip = m.nip;
+    if (hasVal(m.pangkat) || hasVal(m.golongan)) {
+      dataIsianSaya.pangkatGolongan = [hasVal(m.pangkat) ? m.pangkat : "", hasVal(m.golongan) ? m.golongan : ""].filter(Boolean).join(" / ");
+    }
+    if (hasVal(m.jabatan)) dataIsianSaya.jabatan = m.jabatan;
+    if (String(ev.modulGender || "ON").trim().toUpperCase() !== "OFF" && hasVal(m.jenisKelamin)) {
+      dataIsianSaya.jenisKelamin = m.jenisKelamin;
+    }
+    if (String(ev.modulMapel || "OFF").trim().toUpperCase() === "ON" && hasVal(m.mapel)) {
+      dataIsianSaya.mapel = m.mapel;
+    }
+    if (String(ev.modulKaos || "OFF").trim().toUpperCase() !== "OFF" && hasVal(m.ukuranKaos)) {
+      dataIsianSaya.ukuranKaos = m.ukuranKaos;
+      if (String(ev.modulLengan || "OFF").trim().toUpperCase() !== "OFF" && hasVal(m.panjangLengan)) {
+        dataIsianSaya.panjangLengan = m.panjangLengan;
+      }
+    }
+    if (String(ev.modulKesehatan || "OFF").trim().toUpperCase() === "ON" && hasVal(m.riwayatPenyakit)) {
+      dataIsianSaya.riwayatPenyakit = m.riwayatPenyakit;
+    }
+    if (String(ev.modulKontakDarurat || "OFF").trim().toUpperCase() === "ON" && (hasVal(m.kontakDaruratNama) || hasVal(m.kontakDaruratHp))) {
+      dataIsianSaya.kontakDarurat = hasVal(m.kontakDaruratNama)
+        ? (m.kontakDaruratNama + (hasVal(m.kontakDaruratHp) ? " (" + m.kontakDaruratHp + ")" : ""))
+        : m.kontakDaruratHp;
+    }
+    if (hasVal(m.noWa)) dataIsianSaya.noWa = m.noWa;
+
     return {
       nomorRegistrasi: m.regId,
       nomorUrutPendaftaran: m.noUrut,
       sapaanResmi: gelar + " " + m.namaLengkap,
       namaPeserta: m.namaLengkap,
-      jenisKelamin: m.jenisKelamin,
-      asalInstansi: m.namaSekolah,
+      satuanPendidikan: m.namaSekolah,
       namaKegiatan: ev.namaKegiatan,
       tanggalPelaksanaan: ev.tanggalPelaksanaan,
       tempatPelaksanaan: ev.lokasiKegiatan,
       statusKehadiran: m.statusKehadiran,
+      dataIsianSaya: dataIsianSaya,
       biodata: {
         statusModul: biodataOn ? "ON" : "OFF",
         linkUnduhOtomatis: biodataOn ? `${portalBase}?action=biodata&regId=${encodeURIComponent(m.regId)}&eventId=${encodeURIComponent(ev.idKegiatan)}` : null
@@ -5211,9 +5255,10 @@ function handleRaditWaInbound_(payload) {
     "ATURAN PRIVASI & CAKUPAN MUTLAK:\n" +
     "1. Anda HANYA melayani peserta pemilik nomor WhatsApp ini berdasarkan data JSON 'dataKepesertaanAnda'.\n" +
     "2. DILARANG KERAS menyebut atau membocorkan data peserta lain, statistik global, atau informasi di luar 'dataKepesertaanAnda'.\n" +
-    "3. Informasi yang BOLEH Anda berikan HANYA: nomor registrasi, nomor urut pendaftaran, nama kegiatan, tempat pelaksanaan, tanggal pelaksanaan, informasi/link biodata, dan informasi/link sertifikat.\n" +
-    "4. Jika peserta bertanya di luar topik kepesertaan (misal soal materi, berita, umum, atau menanyakan peserta lain), tolak dengan sangat sopan dan jelaskan bahwa R.A.D.I.T. hanya melayani informasi kepesertaan pribadi pada kegiatan aktif.\n" +
-    "5. Jika ada lebih dari 1 peserta pada data (karena didaftarkan dengan nomor WA yang sama), sebutkan daftarnya dan tanyakan mana yang ingin dicek.\n\n" +
+    "3. Informasi yang BOLEH Anda berikan HANYA seputar kepesertaan pribadi pada 'dataKepesertaanAnda': nomor registrasi, nomor urut pendaftaran, nama kegiatan, tempat & tanggal pelaksanaan, informasi/link biodata, informasi/link sertifikat, serta rincian 'dataIsianSaya' (HANYA JIKA DITANYA untuk mengecek kebenaran data pendaftaran).\n" +
+    "4. JANGAN menampilkan rincian 'dataIsianSaya' (seperti NIP, golongan, kaos, dll.) apabila peserta tidak menanyakannya. Untuk satuan pendidikan, cukup sebutkan namanya saja tanpa kecamatan.\n" +
+    "5. Jika peserta bertanya di luar topik kepesertaan (misal soal materi, berita, umum, atau menanyakan data peserta lain), tolak dengan sangat sopan dan jelaskan bahwa R.A.D.I.T. hanya melayani informasi kepesertaan pribadi pada kegiatan aktif.\n" +
+    "6. Jika pada 'dataKepesertaanAnda' terdapat lebih dari 1 kegiatan aktif (atau lebih dari 1 nama peserta yang didaftarkan dengan nomor WA yang sama) dan peserta belum menyebutkan kegiatan/nama mana yang dimaksud, sebutkan daftar kegiatannya dan tanyakan dengan sopan kegiatan/peserta mana yang ingin dicek.\n\n" +
     "ATURAN BIODATA & SERTIFIKAT (ESKALASI 3 LAPIS):\n" +
     "- BIODATA: Jika statusModul === 'OFF', sampaikan dengan sopan bahwa fitur biodata belum diaktifkan. Jika 'ON', berikan linkUnduhOtomatis dan beri tahu: 'Apabila belum berhasil mengunduh melalui tautan tersebut, silakan kabari R.A.D.I.T. lagi ya.'\n" +
     "- SERTIFIKAT:\n" +
