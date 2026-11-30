@@ -1143,7 +1143,11 @@
           <h3 class="h4 fw-bold text-dark mb-0">Data Seluruh Peserta</h3>
           <p class="text-muted small mb-0">Daftar lengkap peserta, status presensi, dan opsi ekspor</p>
         </div>
-        <div class="d-flex gap-2">
+        <div class="d-flex flex-wrap gap-2">
+          <button class="btn btn-outline-success btn-sm rounded-pill px-3 fw-bold position-relative" id="btnWaQueueStatus" onclick="openWaQueueStatusModal()" title="Pantau Antrean Broadcast WA Server R.A.D.I.T.">
+            <i class="bi bi-robot me-1"></i> Antrean WA
+            <span id="badgeWaQueuePending" class="badge bg-warning text-dark rounded-pill ms-1 d-none">0</span>
+          </button>
           <button class="btn btn-outline-success btn-sm rounded-pill px-3 fw-bold" onclick="exportParticipantsToXLSX()">
             <i class="bi bi-file-earmark-excel-fill me-1"></i> Ekspor Excel (XLSX)
           </button>
@@ -1181,12 +1185,28 @@
         </div>
       </div>
 
+      <!-- BAR AKSI KIRIM WA TERPILIH (Muncul jika ada peserta dicentang) -->
+      <div id="waBatchSelectionBar" class="d-none alert alert-success border-success-subtle d-flex flex-wrap justify-content-between align-items-center gap-2 py-2 px-3 mb-3 rounded-3">
+        <div class="small fw-bold text-success-emphasis">
+          <i class="bi bi-check2-square me-1"></i><span id="lblWaSelectedCount">0 peserta dipilih</span>
+        </div>
+        <div class="d-flex gap-2">
+          <button type="button" class="btn btn-outline-secondary btn-sm rounded-pill px-3" onclick="clearWaSelection()">Batal Pilih</button>
+          <button type="button" class="btn btn-success btn-sm rounded-pill px-3 fw-bold" onclick="openBatchWaComposer()">
+            <i class="bi bi-whatsapp me-1"></i> Kirim WA Terpilih (R.A.D.I.T.)
+          </button>
+        </div>
+      </div>
+
       <!-- TAMPILAN 1: TABEL LENGKAP -->
       <div id="wrapperPesertaTableView" class="card card-modern overflow-hidden">
         <div class="table-responsive">
           <table class="table table-hover align-middle mb-0">
             <thead class="table-light text-secondary small text-uppercase">
               <tr>
+                <th style="width: 36px;" class="text-center">
+                  <input type="checkbox" class="form-check-input" id="chkWaSelectAll" onchange="toggleSelectAllWaParticipants(this.checked)" title="Centang semua peserta yang tampil">
+                </th>
                 <th>No</th>
                 <th>ID Registrasi</th>
                 <th>Nama Lengkap &amp; Gelar</th>
@@ -1198,7 +1218,7 @@
               </tr>
             </thead>
             <tbody id="tbodyPesertaLengkap" class="small">
-              <tr><td colspan="8" class="text-center py-4 text-muted">Memuat data peserta...</td></tr>
+              <tr><td colspan="9" class="text-center py-4 text-muted">Memuat data peserta...</td></tr>
             </tbody>
           </table>
         </div>
@@ -2727,6 +2747,9 @@
       }
       if (tabId === "tabSertifikat") {
         certLoad();
+      }
+      if (tabId === "tabDataPeserta") {
+        refreshWaQueueBadge();
       }
     }
 
@@ -5172,6 +5195,60 @@
       }
     }
 
+    let selectedWaRegIds = new Set();
+    let currentRenderedParticipants = [];
+
+    function getGenderSalutation(p) {
+      const g = String(p?.jenisKelamin || "").trim().toLowerCase();
+      if (g.startsWith("l")) return "Bapak";
+      if (g.startsWith("p")) return "Ibu";
+      return "Bapak/Ibu";
+    }
+
+    function syncWaSelectionUI() {
+      const bar = document.getElementById("waBatchSelectionBar");
+      const lbl = document.getElementById("lblWaSelectedCount");
+      const chkAll = document.getElementById("chkWaSelectAll");
+      const count = selectedWaRegIds.size;
+      if (bar) bar.classList.toggle("d-none", count === 0);
+      if (lbl) lbl.textContent = `${count} peserta dipilih`;
+      if (chkAll) {
+        const selectable = currentRenderedParticipants.filter(p => String(p.noWa || "").replace(/[^0-9]/g, "").length >= 9);
+        chkAll.checked = selectable.length > 0 && selectable.every(p => selectedWaRegIds.has(String(p.regId || "").trim()));
+      }
+    }
+
+    function toggleWaParticipantSelect(regId, checked) {
+      const id = String(regId || "").trim();
+      if (!id) return;
+      if (checked) selectedWaRegIds.add(id);
+      else selectedWaRegIds.delete(id);
+      document.querySelectorAll(`.wa-select-chk[data-reg-id="${CSS.escape(id)}"]`).forEach(el => {
+        el.checked = Boolean(checked);
+      });
+      syncWaSelectionUI();
+    }
+
+    function toggleSelectAllWaParticipants(checked) {
+      currentRenderedParticipants.forEach(p => {
+        const id = String(p.regId || "").trim();
+        const hasWa = String(p.noWa || "").replace(/[^0-9]/g, "").length >= 9;
+        if (!id || !hasWa) return;
+        if (checked) selectedWaRegIds.add(id);
+        else selectedWaRegIds.delete(id);
+      });
+      document.querySelectorAll(".wa-select-chk:not(:disabled)").forEach(el => {
+        el.checked = Boolean(checked);
+      });
+      syncWaSelectionUI();
+    }
+
+    function clearWaSelection() {
+      selectedWaRegIds.clear();
+      document.querySelectorAll(".wa-select-chk").forEach(el => { el.checked = false; });
+      syncWaSelectionUI();
+    }
+
     /**
      * TAB 6: DATA SELURUH PESERTA (Mendukung Dual View: Tabel Desktop & Kartu Mobile)
      */
@@ -5179,10 +5256,12 @@
       const tbody = document.getElementById("tbodyPesertaLengkap");
       const cardContainer = document.getElementById("containerPesertaCardView");
       const isEticketOff = String(currentDashboardData?.settings?.MODUL_ETICKET_PRESENSI || "ON").toUpperCase() === "OFF";
+      currentRenderedParticipants = Array.isArray(participants) ? participants : [];
 
       if (!participants || participants.length === 0) {
-        if (tbody) tbody.innerHTML = '<tr><td colspan="8" class="text-center py-4 text-muted">Belum ada data peserta terdaftar.</td></tr>';
+        if (tbody) tbody.innerHTML = '<tr><td colspan="9" class="text-center py-4 text-muted">Belum ada data peserta terdaftar.</td></tr>';
         if (cardContainer) cardContainer.innerHTML = '<div class="col-12 text-center py-4 text-muted small bg-white rounded-3 border">Belum ada data peserta terdaftar.</div>';
+        syncWaSelectionUI();
         return;
       }
 
@@ -5190,10 +5269,14 @@
       if (tbody) {
         tbody.innerHTML = participants.map((p, i) => {
           const hasWa = String(p.noWa || "").replace(/[^0-9]/g, "").length >= 9;
+          const isChecked = hasWa && selectedWaRegIds.has(String(p.regId || "").trim());
           const isHadir = isEticketOff || String(p.statusKehadiran).toLowerCase() === 'hadir';
           const statusLabel = isEticketOff ? 'HADIR' : (p.statusKehadiran || 'Belum');
           return `
           <tr>
+            <td class="text-center">
+              <input type="checkbox" class="form-check-input wa-select-chk" data-reg-id="${escapeHtml(p.regId)}" ${isChecked ? "checked" : ""} ${hasWa ? "" : "disabled"} onchange="toggleWaParticipantSelect('${escapeHtml(p.regId)}', this.checked)" title="${hasWa ? 'Pilih untuk kirim WA' : 'Nomor WA tidak tersedia'}">
+            </td>
             <td>${i + 1}</td>
             <td class="font-monospace fw-bold text-primary">${escapeHtml(p.regId || '-')}</td>
             <td>
@@ -5238,11 +5321,13 @@
         cardContainer.innerHTML = participants.map((p, i) => {
           const isHadir = isEticketOff || String(p.statusKehadiran).toLowerCase() === 'hadir';
           const hasWa = String(p.noWa || "").replace(/[^0-9]/g, "").length >= 9;
+          const isChecked = hasWa && selectedWaRegIds.has(String(p.regId || "").trim());
           return `
             <div class="col">
               <div class="card h-100 border rounded-3 p-3 shadow-none bg-white transition-all">
                 <div class="d-flex justify-content-between align-items-center mb-2 pb-2 border-bottom">
                   <div class="d-flex align-items-center gap-1.5">
+                    <input type="checkbox" class="form-check-input wa-select-chk mt-0" data-reg-id="${escapeHtml(p.regId)}" ${isChecked ? "checked" : ""} ${hasWa ? "" : "disabled"} onchange="toggleWaParticipantSelect('${escapeHtml(p.regId)}', this.checked)">
                     <span class="badge bg-light text-secondary border rounded-pill px-2 py-1" style="font-size: 0.72rem;">#${i + 1}</span>
                     <span class="font-monospace fw-bold text-primary" style="font-size: 0.85rem;">${escapeHtml(p.regId || '-')}</span>
                   </div>
@@ -5297,6 +5382,7 @@
           `;
         }).join("");
       }
+      syncWaSelectionUI();
     }
 
     async function openWhatsAppParticipant(regId) {
@@ -5311,10 +5397,11 @@
         return;
       }
 
-      const nama = p.namaLengkap || p.nama || "Bapak/Ibu";
-      const sekolah = p.namaSekolah || "-";
+      const sapaan = getGenderSalutation(p);
+      const nama = p.namaLengkap || p.nama || sapaan;
+      const sekolah = p.namaSekolah || p.sekolah || "-";
       const keg = p.namaKegiatan || currentDashboardData?.settings?.NAMA_KEGIATAN || "Kegiatan Kedinasan";
-      const defaultMsg = `Yth. Bapak/Ibu ${nama},\nKami dari Panitia ${keg} Bidang SMP DISDIKBUD Karanganyar.\n\n`;
+      const defaultMsg = `Yth. ${sapaan} ${nama}\n(${sekolah})\n\nKami dari Panitia ${keg} Bidang SMP DISDIKBUD Kabupaten Karanganyar.\n\n`;
 
       const { value: messageBody } = await Swal.fire({
         title: '<span class="fs-5 fw-bold"><i class="bi bi-whatsapp text-success me-2"></i>Kirim Pesan via R.A.D.I.T.</span>',
@@ -5416,6 +5503,243 @@
         }
       } catch (err) {
         triggerWaFallback("Gagal menghubungi server R.A.D.I.T.");
+      }
+    }
+
+    function applyWaTemplateTokens(templateText, participant) {
+      const sapaan = getGenderSalutation(participant);
+      const nama = participant.namaLengkap || participant.nama || "-";
+      const instansi = participant.namaSekolah || participant.sekolah || "-";
+      return String(templateText || "")
+        .replace(/\{sapaan\}/gi, sapaan)
+        .replace(/\{nama\}/gi, nama)
+        .replace(/\{instansi\}/gi, instansi);
+    }
+
+    async function openBatchWaComposer() {
+      const allParticipants = currentDashboardData?.participants || [];
+      const selectedList = allParticipants.filter(p =>
+        selectedWaRegIds.has(String(p.regId || "").trim()) &&
+        String(p.noWa || "").replace(/[^0-9]/g, "").length >= 9
+      );
+      if (selectedList.length === 0) {
+        Swal.fire({ icon: "info", title: "Belum Ada Peserta Terpilih", text: "Centang minimal 1 peserta yang memiliki nomor WhatsApp valid." });
+        return;
+      }
+
+      const keg = currentDashboardData?.settings?.NAMA_KEGIATAN || "Kegiatan Kedinasan";
+      const firstP = selectedList[0];
+      const initialDraft =
+        `Yth. {sapaan} {nama}\n` +
+        `({instansi})\n\n` +
+        `Kami dari Panitia ${keg} Bidang SMP DISDIKBUD Kabupaten Karanganyar menginformasikan bahwa `;
+
+      const recipientBadges = selectedList.slice(0, 6).map(p =>
+        `<span class="badge bg-light text-dark border me-1 mb-1">${escapeHtml(getGenderSalutation(p))} ${escapeHtml(p.namaLengkap || p.nama)}</span>`
+      ).join("") + (selectedList.length > 6 ? `<span class="badge bg-secondary-subtle text-dark">+${selectedList.length - 6} lainnya</span>` : "");
+
+      const { value: finalTemplate } = await Swal.fire({
+        width: 720,
+        title: `<span class="fs-5 fw-bold"><i class="bi bi-whatsapp text-success me-2"></i>Kirim WA ke ${selectedList.length} Peserta (R.A.D.I.T.)</span>`,
+        html: `
+          <div class="text-start">
+            <div class="p-2.5 rounded-3 bg-light border mb-2.5 small">
+              <div class="fw-bold text-dark mb-1">Penerima Terpilih (${selectedList.length} orang):</div>
+              <div>${recipientBadges}</div>
+            </div>
+
+            <label for="swalWaShortNote" class="form-label small fw-bold mb-1">
+              <i class="bi bi-stars text-primary me-1"></i>1. Poin Singkat Berita (untuk disusun AI):
+            </label>
+            <div class="input-group input-group-sm mb-2.5">
+              <input type="text" id="swalWaShortNote" class="form-control" placeholder="Contoh: masih ada kekurangan tanda tangan daftar hadir, dimohon segera ke ruang panitia (sekretariat)">
+              <button type="button" id="btnComposeWaWithAi" class="btn btn-primary fw-bold px-3">
+                <i class="bi bi-magic me-1"></i>Susun dengan AI
+              </button>
+            </div>
+
+            <label for="swalWaBatchDraft" class="form-label small fw-bold mb-1">
+              2. Draf Pesan (bisa diedit bebas — tag <code class="text-primary">{sapaan}</code>, <code class="text-primary">{nama}</code>, <code class="text-primary">{instansi}</code> otomatis terisi):
+            </label>
+            <textarea id="swalWaBatchDraft" class="form-control form-control-sm mb-2" rows="6">${escapeHtml(initialDraft)}</textarea>
+
+            <div class="p-2.5 rounded-3 border border-success-subtle small" style="background:#f0fdf4;">
+              <div class="fw-bold text-success-emphasis mb-1"><i class="bi bi-eye me-1"></i>Pratinjau untuk Peserta #1 (${escapeHtml(getGenderSalutation(firstP))} ${escapeHtml(firstP.namaLengkap || firstP.nama)}):</div>
+              <pre id="swalWaPreviewFirst" class="mb-1 text-dark" style="white-space:pre-wrap; font-family:inherit; font-size:0.78rem;"></pre>
+              <div class="text-muted border-top pt-1 mt-1" style="font-size:0.72rem;">
+                + Footer otomatis <strong>R.A.D.I.T.</strong> (Robot Asisten Data dan Informasi Terpusat) &amp; pesan sopan tidak perlu dibalas.
+              </div>
+            </div>
+          </div>
+        `,
+        showCancelButton: true,
+        confirmButtonText: `<i class="bi bi-send-fill me-1"></i> Kirim (${selectedList.length} Peserta)`,
+        cancelButtonText: 'Batal',
+        confirmButtonColor: '#198754',
+        focusConfirm: false,
+        didOpen: () => {
+          const ta = document.getElementById("swalWaBatchDraft");
+          const preview = document.getElementById("swalWaPreviewFirst");
+          const btnAi = document.getElementById("btnComposeWaWithAi");
+          const inpNote = document.getElementById("swalWaShortNote");
+
+          const updatePreview = () => {
+            if (preview && ta) preview.textContent = applyWaTemplateTokens(ta.value, firstP);
+          };
+          updatePreview();
+          if (ta) ta.addEventListener("input", updatePreview);
+
+          if (btnAi && inpNote && ta) {
+            btnAi.addEventListener("click", async () => {
+              const note = inpNote.value.trim();
+              if (!note) {
+                Swal.showValidationMessage("Ketik poin singkat berita terlebih dahulu sebelum klik Susun dengan AI.");
+                return;
+              }
+              Swal.resetValidationMessage();
+              const prevHtml = btnAi.innerHTML;
+              btnAi.disabled = true;
+              btnAi.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Menyusun...';
+              try {
+                const res = await callGasApi("draftWaMessageWithAi", {
+                  pin: currentAdminPin,
+                  shortNote: note,
+                  eventName: keg
+                });
+                if (res && res.success && res.draft) {
+                  ta.value = res.draft;
+                  updatePreview();
+                } else {
+                  Swal.showValidationMessage((res && res.message) || "Gagal menyusun draf dengan AI.");
+                }
+              } catch (e) {
+                Swal.showValidationMessage("Gangguan koneksi saat menghubungi AI.");
+              } finally {
+                btnAi.disabled = false;
+                btnAi.innerHTML = prevHtml;
+              }
+            });
+          }
+        },
+        preConfirm: () => {
+          const val = (document.getElementById("swalWaBatchDraft")?.value || "").trim();
+          if (!val) {
+            Swal.showValidationMessage("Draf pesan tidak boleh kosong.");
+            return false;
+          }
+          return val;
+        }
+      });
+
+      if (!finalTemplate) return;
+
+      const items = selectedList.map(p => ({
+        nama: p.namaLengkap || p.nama || "-",
+        instansi: p.namaSekolah || p.sekolah || "-",
+        noWa: String(p.noWa || "").trim(),
+        message: applyWaTemplateTokens(finalTemplate, p)
+      }));
+
+      Swal.fire({
+        title: "Menitipkan ke Antrean Server...",
+        text: `Menjadwalkan ${items.length} pesan ke background server R.A.D.I.T....`,
+        allowOutsideClick: false,
+        didOpen: () => Swal.showLoading()
+      });
+
+      try {
+        const res = await callGasApi("enqueueWaBroadcast", {
+          pin: currentAdminPin,
+          items: items,
+          eventName: keg
+        });
+
+        if (res && res.success) {
+          clearWaSelection();
+          refreshWaQueueBadge();
+          Swal.fire({
+            icon: "success",
+            title: "Antrean Server Berjalan!",
+            html: `<p class="small mb-2">${escapeHtml(res.message)}</p><p class="small text-muted mb-0">Anda bisa pindah menu, logout, atau menutup browser. Pantau hasilnya kapan saja lewat tombol <strong>Antrean WA</strong>.</p>`,
+            confirmButtonColor: "#198754"
+          });
+        } else {
+          Swal.fire({
+            icon: "warning",
+            title: "Antrean Belum Bisa Jalan Otomatis",
+            text: (res && res.message) || "Gagal memasukkan antrean WA.",
+            confirmButtonColor: "#1e3a8a"
+          });
+        }
+      } catch (err) {
+        Swal.fire({ icon: "error", title: "Gangguan Koneksi", text: "Gagal mengirim antrean ke server." });
+      }
+    }
+
+    async function refreshWaQueueBadge() {
+      if (!currentAdminPin) return;
+      try {
+        const res = await callGasApi("getWaQueueStatus", { pin: currentAdminPin });
+        const badge = document.getElementById("badgeWaQueuePending");
+        if (badge && res && res.success) {
+          badge.textContent = res.pending || 0;
+          badge.classList.toggle("d-none", !(res.pending > 0));
+        }
+      } catch (e) {}
+    }
+
+    async function openWaQueueStatusModal() {
+      Swal.fire({ title: "Memeriksa Antrean WA...", allowOutsideClick: false, didOpen: () => Swal.showLoading() });
+      try {
+        const res = await callGasApi("getWaQueueStatus", { pin: currentAdminPin });
+        if (!res || !res.success) {
+          Swal.fire({ icon: "error", title: "Gagal", text: (res && res.message) || "Tidak dapat memuat status antrean WA." });
+          return;
+        }
+        const badge = document.getElementById("badgeWaQueuePending");
+        if (badge) {
+          badge.textContent = res.pending || 0;
+          badge.classList.toggle("d-none", !(res.pending > 0));
+        }
+
+        const failedHtml = (res.failedItems || []).length > 0
+          ? `<div class="mt-3 text-start"><div class="small fw-bold text-danger mb-1">Gagal Terkirim (Klik untuk kirim manual via WA):</div><div class="list-group list-group-flush border rounded-3" style="max-height:180px; overflow:auto;">` +
+            res.failedItems.map(it => {
+              let num = String(it.noWa || "").replace(/[^0-9]/g, "");
+              if (num.startsWith("0")) num = "62" + num.slice(1);
+              else if (num.startsWith("8")) num = "62" + num;
+              const url = `https://wa.me/${num}?text=${encodeURIComponent(it.pesan || "")}`;
+              return `<div class="list-group-item d-flex justify-content-between align-items-center py-1.5 px-2 small">
+                <div><div class="fw-bold">${escapeHtml(it.nama)}</div><div class="text-muted" style="font-size:0.72rem;">${escapeHtml(it.instansi)} • ${escapeHtml(it.ket)}</div></div>
+                <a href="${url}" target="_blank" class="btn btn-outline-success btn-sm rounded-pill px-2 py-0.5"><i class="bi bi-whatsapp"></i></a>
+              </div>`;
+            }).join("") + `</div></div>`
+          : "";
+
+        const result = await Swal.fire({
+          title: '<span class="fs-5 fw-bold"><i class="bi bi-robot text-success me-2"></i>Status Antrean Server R.A.D.I.T.</span>',
+          html: `
+            <div class="row g-2 text-center mb-2">
+              <div class="col-4"><div class="p-2 rounded-3 bg-warning-subtle border"><div class="fs-4 fw-bold text-warning-emphasis">${res.pending}</div><div class="small">Menunggu</div></div></div>
+              <div class="col-4"><div class="p-2 rounded-3 bg-success-subtle border"><div class="fs-4 fw-bold text-success-emphasis">${res.sent}</div><div class="small">Terkirim</div></div></div>
+              <div class="col-4"><div class="p-2 rounded-3 bg-danger-subtle border"><div class="fs-4 fw-bold text-danger-emphasis">${res.failed}</div><div class="small">Gagal</div></div></div>
+            </div>
+            <div class="small text-muted">${res.hasActiveTrigger ? '🟢 Trigger background server sedang aktif (memproses ~4 pesan/menit).' : '⚪ Tidak ada trigger antrean yang sedang berjalan.'}</div>
+            ${failedHtml}
+          `,
+          showCancelButton: res.pending > 0,
+          confirmButtonText: "Tutup",
+          cancelButtonText: "Batalkan Sisa Antrean",
+          cancelButtonColor: "#dc3545"
+        });
+
+        if (result.dismiss === Swal.DismissReason.cancel && res.pending > 0) {
+          const cRes = await callGasApi("cancelWaQueue", { pin: currentAdminPin });
+          refreshWaQueueBadge();
+          Swal.fire({ icon: "info", title: "Antrean Dibatalkan", text: (cRes && cRes.message) || "Antrean menunggu telah dibatalkan." });
+        }
+      } catch (err) {
+        Swal.fire({ icon: "error", title: "Gangguan Koneksi", text: "Gagal mengambil status antrean WA." });
       }
     }
 

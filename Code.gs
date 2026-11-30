@@ -25,6 +25,7 @@ const FOLDER_SPJ_ID = "1LUkGynFOoyV2AqDjVjdl7SwHM9jE9QCp";
 const SHEET_TEMPLATE_SPJ = "Master_Template_SPJ";
 const SHEET_TEMPLATE_BINARY = "_Templates_SPJ_Bin";
 const SHEET_MASTER_KEGIATAN = "Master_Kegiatan";
+const SHEET_ANTREAN_WA = "Antrean_WA";
 
 
 // Default Akun Panitia
@@ -728,6 +729,18 @@ function handleApiRequest_(action, payload) {
 
     case "sendWaAdmin":
       return sendWaAdmin(payload);
+
+    case "draftWaMessageWithAi":
+      return draftWaMessageWithAi(payload.pin, payload.shortNote, payload.eventName);
+
+    case "enqueueWaBroadcast":
+      return enqueueWaBroadcast(payload.pin, payload.items, payload.eventName);
+
+    case "getWaQueueStatus":
+      return getWaQueueStatus(payload.pin);
+
+    case "cancelWaQueue":
+      return cancelWaQueue(payload.pin);
 
     case "raditWaInbound":
       return handleRaditWaInbound_(payload);
@@ -4980,6 +4993,324 @@ function sendWaAdmin(payload) {
     return { success: false, message: "Isi pesan tidak boleh kosong." };
   }
   return sendViaWaha_(chatId, msg, p.imageBase64, p.mimeType, p.filename, false);
+}
+
+/**
+ * Menyusun draf pesan WhatsApp resmi dengan Gemini AI menggunakan tag {sapaan}, {nama}, {instansi}
+ */
+function draftWaMessageWithAi(pin, shortNote, eventName) {
+  const auth = verifyAdminPinWithGuard_(pin);
+  if (!auth.valid) return auth;
+
+  const note = String(shortNote || "").trim();
+  const evName = String(eventName || "Kegiatan Kedinasan").trim();
+  if (!note) {
+    return { success: false, message: "Instruksi atau isi singkat berita wajib diisi terlebih dahulu." };
+  }
+
+  const fallbackTemplate =
+    `Yth. {sapaan} {nama}\n` +
+    `({instansi})\n\n` +
+    `Kami dari Panitia ${evName} Bidang SMP DISDIKBUD Kabupaten Karanganyar menginformasikan bahwa ${note.charAt(0).toLowerCase() + note.slice(1)}\n\n` +
+    `Atas perhatian dan kerja sama {sapaan}, kami ucapkan terima kasih.`;
+
+  try {
+    const apiKey = getGeminiApiKey_();
+    if (!apiKey) {
+      return { success: true, draft: fallbackTemplate, source: "template" };
+    }
+
+    const systemPrompt =
+      "Anda adalah asisten resmi Bidang SMP Dinas Pendidikan dan Kebudayaan (DISDIKBUD) Kabupaten Karanganyar. " +
+      "Tugas Anda menyusun draf pesan WhatsApp kedinasan yang sopan, singkat, jelas, dan profesional dalam Bahasa Indonesia.";
+
+    const userPrompt =
+      `Susun 1 draf pesan WhatsApp untuk peserta kegiatan "${evName}" berdasarkan poin instruksi berikut:\n` +
+      `"${note}"\n\n` +
+      "ATURAN WAJIB:\n" +
+      "1. Awali persis dengan:\nYth. {sapaan} {nama}\n({instansi})\n\n" +
+      "2. Gunakan tag persis `{sapaan}`, `{nama}`, `{instansi}` (jangan diubah atau diisi nama fiktif).\n" +
+      "3. Sampaikan inti instruksi panitia dengan bahasa resmi, ramah, dan mudah dipahami.\n" +
+      "4. Jangan menambahkan footer/tanda tangan R.A.D.I.T. atau pesan jangan dibalas karena sistem akan menambahkannya otomatis.\n" +
+      "5. Keluarkan hanya isi pesan siap kirim tanpa tanda kutip atau penjelasan tambahan.";
+
+    const aiText = callGeminiAPI_(apiKey, userPrompt, systemPrompt, [], "fast");
+    const cleaned = String(aiText || "").replace(/^```[\s\S]*?\n|```$/g, "").trim();
+    if (cleaned && cleaned.indexOf("{nama}") !== -1) {
+      return { success: true, draft: cleaned, source: "gemini" };
+    }
+    return { success: true, draft: fallbackTemplate, source: "template" };
+  } catch (err) {
+    Logger.log("draftWaMessageWithAi fallback: " + err.toString());
+    return { success: true, draft: fallbackTemplate, source: "template" };
+  }
+}
+
+/**
+ * =========================================================================
+ * ANTREAN BACKGROUND SERVER WAHA (TETAP JALAN MESKI LOGOUT / TUTUP BROWSER)
+ * =========================================================================
+ */
+function ensureWaQueueSheet_(ss) {
+  const headers = [
+    "Queue ID", "Batch ID", "Waktu Masuk", "Nama Kegiatan",
+    "Nama Peserta", "Instansi", "No. WhatsApp", "Pesan Lengkap",
+    "Status", "Waktu Proses", "Keterangan"
+  ];
+  let sheet = ss.getSheetByName(SHEET_ANTREAN_WA);
+  if (!sheet) {
+    sheet = ss.insertSheet(SHEET_ANTREAN_WA);
+    sheet.appendRow(headers);
+    sheet.getRange(1, 1, 1, headers.length).setFontWeight("bold");
+  } else if (sheet.getLastRow() === 0) {
+    sheet.appendRow(headers);
+  }
+  return sheet;
+}
+
+function removeWaQueueTriggers_() {
+  const triggers = ScriptApp.getProjectTriggers();
+  for (let i = 0; i < triggers.length; i++) {
+    if (triggers[i].getHandlerFunction() === "processWaQueueTrigger_") {
+      ScriptApp.deleteTrigger(triggers[i]);
+    }
+  }
+}
+
+function ensureWaQueueTrigger_() {
+  const triggers = ScriptApp.getProjectTriggers();
+  for (let i = 0; i < triggers.length; i++) {
+    if (triggers[i].getHandlerFunction() === "processWaQueueTrigger_") {
+      return true;
+    }
+  }
+  ScriptApp.newTrigger("processWaQueueTrigger_")
+    .timeBased()
+    .everyMinutes(1)
+    .create();
+  return true;
+}
+
+function enqueueWaBroadcast(pin, items, eventName) {
+  const auth = verifyAdminPinWithGuard_(pin);
+  if (!auth.valid) return auth;
+
+  if (!Array.isArray(items) || items.length === 0) {
+    return { success: false, message: "Tidak ada peserta terpilih untuk dikirim." };
+  }
+
+  const ss = getSpreadsheet_();
+  const sheet = ensureWaQueueSheet_(ss);
+  const nowStr = Utilities.formatDate(new Date(), Session.getScriptTimeZone() || "GMT+7", "dd/MM/yyyy HH:mm:ss");
+  const batchId = "WA-" + Date.now();
+  const evName = String(eventName || "Kegiatan Kedinasan").trim();
+
+  const rowsToInsert = [];
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i] || {};
+    const chatId = formatWaChatId_(it.noWa);
+    const fullMsg = appendRaditFooter_(it.message);
+    if (!chatId || !fullMsg) continue;
+    rowsToInsert.push([
+      batchId + "-" + (i + 1),
+      batchId,
+      nowStr,
+      evName,
+      String(it.nama || "-").trim(),
+      String(it.instansi || "-").trim(),
+      "'" + String(it.noWa || "").trim(),
+      fullMsg,
+      "MENUNGGU",
+      "-",
+      "Dalam antrean server"
+    ]);
+  }
+
+  if (rowsToInsert.length === 0) {
+    return { success: false, message: "Tidak ada nomor WhatsApp valid dari peserta terpilih." };
+  }
+
+  sheet.getRange(sheet.getLastRow() + 1, 1, rowsToInsert.length, 11).setValues(rowsToInsert);
+
+  try {
+    ensureWaQueueTrigger_();
+  } catch (errTrig) {
+    Logger.log("Trigger creation error: " + errTrig.toString());
+    return {
+      success: false,
+      needsAuth: true,
+      message: "Antrean tersimpan (" + rowsToInsert.length + " peserta), tetapi trigger background Apps Script belum diotorisasi. Jalankan fungsi OTORISASI_TRIGGER_WA() 1x di editor Apps Script."
+    };
+  }
+
+  return {
+    success: true,
+    queuedCount: rowsToInsert.length,
+    batchId: batchId,
+    message: rowsToInsert.length + " pesan masuk antrean background server. Pengiriman tetap berjalan otomatis walau Anda logout atau menutup browser."
+  };
+}
+
+function processWaQueueTrigger_() {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(5000)) return;
+
+  try {
+    const ss = getSpreadsheet_();
+    const sheet = ss.getSheetByName(SHEET_ANTREAN_WA);
+    if (!sheet || sheet.getLastRow() <= 1) {
+      removeWaQueueTriggers_();
+      return;
+    }
+
+    const values = sheet.getDataRange().getValues();
+    const pendingRows = [];
+    for (let r = 1; r < values.length; r++) {
+      if (String(values[r][8] || "").trim().toUpperCase() === "MENUNGGU") {
+        pendingRows.push({ rowNum: r + 1, data: values[r] });
+      }
+    }
+
+    if (pendingRows.length === 0) {
+      removeWaQueueTriggers_();
+      return;
+    }
+
+    const cfg = getWahaConfig_();
+    let cache = null;
+    try { cache = CacheService.getScriptCache(); } catch (e) {}
+
+    if (!cfg.ok || !checkWahaSessionWorking_(cfg, cache)) {
+      const errNote = !cfg.ok ? cfg.message : "Session R.A.D.I.T. tidak aktif/terputus.";
+      const timeStr = Utilities.formatDate(new Date(), Session.getScriptTimeZone() || "GMT+7", "dd/MM/yyyy HH:mm:ss");
+      for (let i = 0; i < pendingRows.length; i++) {
+        sheet.getRange(pendingRows[i].rowNum, 9, 1, 3).setValues([["GAGAL", timeStr, errNote]]);
+      }
+      removeWaQueueTriggers_();
+      return;
+    }
+
+    // Proses maks 4 pesan per 1 menit agar aman dari anti-spam & batas waktu GAS
+    const batchLimit = Math.min(4, pendingRows.length);
+    for (let i = 0; i < batchLimit; i++) {
+      const item = pendingRows[i];
+      const noWa = String(item.data[6] || "").replace(/^'/, "").trim();
+      const chatId = formatWaChatId_(noWa);
+      const msg = String(item.data[7] || "").trim();
+      const timeStr = Utilities.formatDate(new Date(), Session.getScriptTimeZone() || "GMT+7", "dd/MM/yyyy HH:mm:ss");
+
+      if (!chatId || !msg) {
+        sheet.getRange(item.rowNum, 9, 1, 3).setValues([["GAGAL", timeStr, "Nomor WA atau pesan tidak valid"]]);
+        continue;
+      }
+
+      if (i > 0) {
+        Utilities.sleep(7000 + Math.floor(Math.random() * 4001)); // 7 - 11 detik jeda acak
+      }
+
+      try {
+        const res = postWahaEndpoint_(cfg, "/api/sendText", {
+          session: cfg.session,
+          chatId: chatId,
+          text: msg
+        });
+        if (res.code >= 200 && res.code < 300) {
+          sheet.getRange(item.rowNum, 9, 1, 3).setValues([["TERKIRIM", timeStr, "Terkirim via R.A.D.I.T."]]);
+        } else {
+          sheet.getRange(item.rowNum, 9, 1, 3).setValues([["GAGAL", timeStr, "HTTP " + res.code]]);
+          if (cache) {
+            cache.remove("WAHA_SESSION_OK");
+            cache.put("WAHA_CIRCUIT_DOWN", "1", 120);
+          }
+        }
+      } catch (sendErr) {
+        sheet.getRange(item.rowNum, 9, 1, 3).setValues([["GAGAL", timeStr, sendErr.message]]);
+      }
+    }
+
+    if (pendingRows.length <= batchLimit) {
+      removeWaQueueTriggers_();
+    }
+  } finally {
+    try { lock.releaseLock(); } catch (e) {}
+  }
+}
+
+function getWaQueueStatus(pin) {
+  const auth = verifyAdminPinWithGuard_(pin);
+  if (!auth.valid) return auth;
+
+  const ss = getSpreadsheet_();
+  const sheet = ss.getSheetByName(SHEET_ANTREAN_WA);
+  let pending = 0, sent = 0, failed = 0;
+  const failedItems = [];
+
+  if (sheet && sheet.getLastRow() > 1) {
+    const values = sheet.getDataRange().getValues();
+    for (let r = 1; r < values.length; r++) {
+      const st = String(values[r][8] || "").trim().toUpperCase();
+      if (st === "MENUNGGU") pending++;
+      else if (st === "TERKIRIM") sent++;
+      else if (st === "GAGAL") {
+        failed++;
+        if (failedItems.length < 30) {
+          failedItems.push({
+            nama: String(values[r][4] || "-"),
+            instansi: String(values[r][5] || "-"),
+            noWa: String(values[r][6] || "").replace(/^'/, "").trim(),
+            pesan: String(values[r][7] || ""),
+            ket: String(values[r][10] || "")
+          });
+        }
+      }
+    }
+  }
+
+  let hasActiveTrigger = false;
+  try {
+    hasActiveTrigger = ScriptApp.getProjectTriggers().some(t => t.getHandlerFunction() === "processWaQueueTrigger_");
+  } catch (e) {}
+
+  return {
+    success: true,
+    pending: pending,
+    sent: sent,
+    failed: failed,
+    hasActiveTrigger: hasActiveTrigger,
+    failedItems: failedItems
+  };
+}
+
+function cancelWaQueue(pin) {
+  const auth = verifyAdminPinWithGuard_(pin);
+  if (!auth.valid) return auth;
+
+  const ss = getSpreadsheet_();
+  const sheet = ss.getSheetByName(SHEET_ANTREAN_WA);
+  const timeStr = Utilities.formatDate(new Date(), Session.getScriptTimeZone() || "GMT+7", "dd/MM/yyyy HH:mm:ss");
+  let cancelled = 0;
+
+  if (sheet && sheet.getLastRow() > 1) {
+    const values = sheet.getDataRange().getValues();
+    for (let r = 1; r < values.length; r++) {
+      if (String(values[r][8] || "").trim().toUpperCase() === "MENUNGGU") {
+        sheet.getRange(r + 1, 9, 1, 3).setValues([["DIBATALKAN", timeStr, "Dibatalkan oleh panitia"]]);
+        cancelled++;
+      }
+    }
+  }
+  try { removeWaQueueTriggers_(); } catch (e) {}
+
+  return { success: true, cancelled: cancelled, message: cancelled + " antrean menunggu telah dibatalkan." };
+}
+
+/**
+ * Jalankan 1x secara manual di Editor Apps Script jika otorisasi ScriptApp Trigger diminta
+ */
+function OTORISASI_TRIGGER_WA() {
+  ensureWaQueueTrigger_();
+  removeWaQueueTriggers_();
+  Logger.log("Izin ScriptApp Trigger untuk antrean WA R.A.D.I.T. berhasil diberikan!");
 }
 
 /**
