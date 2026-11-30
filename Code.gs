@@ -5034,10 +5034,11 @@ function draftWaMessageWithAi(pin, shortNote, eventName) {
       "4. Jangan menambahkan footer/tanda tangan R.A.D.I.T. atau pesan jangan dibalas karena sistem akan menambahkannya otomatis.\n" +
       "5. Keluarkan hanya isi pesan siap kirim tanpa tanda kutip atau penjelasan tambahan.";
 
-    const aiText = callGeminiAPI_(apiKey, userPrompt, systemPrompt, [], "fast");
-    const cleaned = String(aiText || "").replace(/^```[\s\S]*?\n|```$/g, "").trim();
+    const aiRes = callGeminiAPI_(apiKey, userPrompt, systemPrompt, [], "fast");
+    const rawAiText = (aiRes && aiRes.success && aiRes.answer) ? aiRes.answer : "";
+    const cleaned = String(rawAiText || "").replace(/^```[\s\S]*?\n|```$/g, "").trim();
     if (cleaned && cleaned.indexOf("{nama}") !== -1) {
-      return { success: true, draft: cleaned, source: "gemini" };
+      return { success: true, draft: cleaned, source: "gemini", modelUsed: aiRes.modelUsed || "" };
     }
     return { success: true, draft: fallbackTemplate, source: "template" };
   } catch (err) {

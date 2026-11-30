@@ -5609,6 +5609,9 @@
                 if (res && res.success && res.draft) {
                   ta.value = res.draft;
                   updatePreview();
+                  if (res.source === "template") {
+                    Swal.showValidationMessage("AI Gemini sedang sibuk/tidak aktif, menggunakan template standar.");
+                  }
                 } else {
                   Swal.showValidationMessage((res && res.message) || "Gagal menyusun draf dengan AI.");
                 }
