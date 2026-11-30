@@ -5030,9 +5030,10 @@ function draftWaMessageWithAi(pin, shortNote, eventName) {
       "ATURAN WAJIB:\n" +
       "1. Awali persis dengan:\nYth. {sapaan} {nama}\n({instansi})\n\n" +
       "2. Gunakan tag persis `{sapaan}`, `{nama}`, `{instansi}` (jangan diubah atau diisi nama fiktif).\n" +
-      "3. Sampaikan inti instruksi panitia dengan bahasa resmi, ramah, dan mudah dipahami.\n" +
-      "4. Jangan menambahkan footer/tanda tangan R.A.D.I.T. atau pesan jangan dibalas karena sistem akan menambahkannya otomatis.\n" +
-      "5. Keluarkan hanya isi pesan siap kirim tanpa tanda kutip atau penjelasan tambahan.";
+      "3. JANGAN pernah menulis kata `Bapak/Ibu` atau `Bapak Ibu` di dalam isi pesan! Selalu gunakan `{sapaan}` setiap kali menyapa penerima (misal: `kehadiran {sapaan}`, `kerja sama {sapaan}`).\n" +
+      "4. Sampaikan inti instruksi panitia dengan bahasa resmi, ramah, dan mudah dipahami.\n" +
+      "5. Jangan menambahkan footer/tanda tangan R.A.D.I.T. atau pesan jangan dibalas karena sistem akan menambahkannya otomatis.\n" +
+      "6. Keluarkan hanya isi pesan siap kirim tanpa tanda kutip atau penjelasan tambahan.";
 
     const aiRes = callGeminiAPI_(apiKey, userPrompt, systemPrompt, [], "fast");
     const rawAiText = (aiRes && aiRes.success && aiRes.answer) ? aiRes.answer : "";
@@ -5096,7 +5097,16 @@ function enqueueWaBroadcast(pin, items, eventName) {
   const auth = verifyAdminPinWithGuard_(pin);
   if (!auth.valid) return auth;
 
-  if (!Array.isArray(items) || items.length === 0) {
+  let parsedItems = items;
+  if (typeof parsedItems === "string") {
+    try {
+      parsedItems = JSON.parse(parsedItems);
+    } catch (e) {
+      parsedItems = [];
+    }
+  }
+
+  if (!Array.isArray(parsedItems) || parsedItems.length === 0) {
     return { success: false, message: "Tidak ada peserta terpilih untuk dikirim." };
   }
 
@@ -5107,8 +5117,8 @@ function enqueueWaBroadcast(pin, items, eventName) {
   const evName = String(eventName || "Kegiatan Kedinasan").trim();
 
   const rowsToInsert = [];
-  for (let i = 0; i < items.length; i++) {
-    const it = items[i] || {};
+  for (let i = 0; i < parsedItems.length; i++) {
+    const it = parsedItems[i] || {};
     const chatId = formatWaChatId_(it.noWa);
     const fullMsg = appendRaditFooter_(it.message);
     if (!chatId || !fullMsg) continue;

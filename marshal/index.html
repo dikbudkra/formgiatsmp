@@ -2427,8 +2427,12 @@
     async function callGasApi(action, data = {}) {
       const payload = { action, ...data };
       
-      // Jika request tidak membawa base64 data besar (seperti upload file), gunakan GET agar selalu lolos dan tidak diblokir Google
-      const isLargePayload = Boolean(payload.fileData && payload.fileData.base64Data);
+      // Jika request membawa base64 besar atau payload broadcast WA (bisa 100+ item), gunakan POST agar tidak terpotong batas URL GET
+      const isLargePayload = Boolean(
+        (payload.fileData && payload.fileData.base64Data) ||
+        action === "enqueueWaBroadcast" ||
+        JSON.stringify(payload).length > 1500
+      );
       
       if (!isLargePayload) {
         const queryParams = new URLSearchParams();
