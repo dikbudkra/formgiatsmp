@@ -2697,6 +2697,49 @@ function submitRegistration(formData) {
       };
     }
 
+    // 4b. Proteksi Anti-Duplikat Peserta per Kegiatan (NIP 18 digit jika ada + Nomor WhatsApp)
+    const normalizeWaForCompare_ = (raw) => {
+      let d = String(raw || "").replace(/[^0-9]/g, "");
+      if (d.startsWith("62")) d = "0" + d.slice(2);
+      else if (d.startsWith("8")) d = "0" + d;
+      return d;
+    };
+    const waCompare = normalizeWaForCompare_(noWaClean);
+    const ss = getSpreadsheet_();
+    let sheet = ss.getSheetByName(SHEET_PESERTA);
+    if (!sheet) {
+      ensureDatabaseReady_();
+      sheet = ss.getSheetByName(SHEET_PESERTA);
+    }
+    if (sheet && sheet.getLastRow() > 1) {
+      const targetEventLower = String(settings.NAMA_KEGIATAN || "").trim().toLowerCase();
+      const existingRows = sheet.getDataRange().getValues();
+      for (let r = 1; r < existingRows.length; r++) {
+        const rowEv = String(existingRows[r][2] || "").trim().toLowerCase();
+        if (rowEv !== targetEventLower) continue;
+
+        const rowRegId = String(existingRows[r][1] || "-").trim();
+        const rowNama = String(existingRows[r][7] || "-").trim();
+        const rowNip = String(existingRows[r][9] || "").replace(/[^0-9]/g, "");
+        const rowWa = normalizeWaForCompare_(existingRows[r][16]);
+
+        if (nipClean.length === 18 && rowNip === nipClean) {
+          return {
+            success: false,
+            isDuplicate: true,
+            message: `NIP ${nipClean} sudah terdaftar pada kegiatan "${settings.NAMA_KEGIATAN}" (a.n. ${rowNama}, ID: ${rowRegId}). Jika ada perbaikan data, silakan hubungi panitia.`
+          };
+        }
+        if (waCompare && rowWa && rowWa === waCompare) {
+          return {
+            success: false,
+            isDuplicate: true,
+            message: `Nomor WhatsApp ${noWaClean} sudah terdaftar pada kegiatan "${settings.NAMA_KEGIATAN}" (a.n. ${rowNama}, ID: ${rowRegId}). Gunakan nomor WhatsApp masing-masing peserta, atau hubungi panitia jika ada perbaikan data.`
+          };
+        }
+      }
+    }
+
     // Penyesuaian Golongan & Pangkat (Khusus PPPK PW tidak memiliki pangkat & golongan)
     let finalGolongan = formData.golongan || "-";
     let finalPangkat = formData.pangkat || "-";
@@ -2722,13 +2765,6 @@ function submitRegistration(formData) {
     if (settings.MODUL_KONTAK_DARURAT === "ON") {
       kontakNamaFinal = formData.kontakDaruratNama || "-";
       kontakHpFinal = kontakDaruratHpClean ? "'" + kontakDaruratHpClean : "-";
-    }
-
-    const ss = getSpreadsheet_();
-    let sheet = ss.getSheetByName(SHEET_PESERTA);
-    if (!sheet) {
-      ensureDatabaseReady_();
-      sheet = ss.getSheetByName(SHEET_PESERTA);
     }
 
     const now = new Date();
