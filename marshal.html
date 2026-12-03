@@ -4606,7 +4606,7 @@
       });
     }
 
-    function openModalWaBlastSekolah() {
+    async function openModalWaBlastSekolah() {
       const s = currentDashboardData?.settings || {};
       const activeEventName = s.NAMA_KEGIATAN && s.NAMA_KEGIATAN !== "Belum Ada Kegiatan" && s.NAMA_KEGIATAN !== "Belum Ada Kegiatan Aktif" ? s.NAMA_KEGIATAN : "";
 
@@ -4620,15 +4620,145 @@
       }
 
       const belumRows = Array.from(document.querySelectorAll("#tbodySekolahBelumDaftar tr td.fw-bold")).map(el => el.textContent);
-      const text = `*PENGINGAT PENDAFTARAN KEGIATAN ${activeEventName.toUpperCase()}*\n` +
+      const defaultText = `*PENGINGAT PENDAFTARAN KEGIATAN ${activeEventName.toUpperCase()}*\n` +
         `Bidang SMP DISDIKBUD Kabupaten Karanganyar\n\n` +
         `Yth. Bapak/Ibu Kepala SMP se-Kabupaten Karanganyar,\n` +
         `Diberitahukan bahwa pendaftaran kegiatan sedang dibuka. Satuan pendidikan yang belum mendaftar (${belumRows.length} sekolah) dimohon segera mengirim perwakilan melalui tautan berikut:\n` +
         `https://dikbudkra.github.io/formgiatsmp/\n\n` +
         `Terima kasih.`;
 
-      const url = `https://wa.me/?text=${encodeURIComponent(text)}`;
-      window.open(url, "_blank");
+      const { value: formRes } = await Swal.fire({
+        width: 660,
+        title: '<span class="fs-5 fw-bold"><i class="bi bi-whatsapp text-success me-2"></i>WhatsApp Blast Pengingat (R.A.D.I.T.)</span>',
+        html: `
+          <div class="text-start">
+            <label for="swalWaBlastNumbers" class="form-label small fw-bold mb-1">
+              Nomor WhatsApp Tujuan <span class="text-danger">*</span>
+              <span class="fw-normal text-muted">(bisa 1 nomor, atau beberapa dipisah koma / baris baru)</span>
+            </label>
+            <textarea id="swalWaBlastNumbers" class="form-control form-control-sm font-monospace mb-2.5" rows="2" placeholder="Contoh: 081234567890, 085612345678"></textarea>
+
+            <label for="swalWaBlastMsg" class="form-label small fw-bold mb-1">Isi Pesan Pengingat:</label>
+            <textarea id="swalWaBlastMsg" class="form-control form-control-sm" rows="7">${escapeHtml(defaultText)}</textarea>
+
+            <div class="mt-2 p-2 rounded-3 border border-success-subtle small" style="background:#f0fdf4; font-size:0.75rem;">
+              <div class="fw-bold text-success-emphasis"><i class="bi bi-robot me-1"></i>Footer Otomatis R.A.D.I.T.:</div>
+              <div class="text-muted mt-0.5">
+                <strong>R.A.D.I.T.</strong> <em>(Robot Asisten Data dan Informasi Terpusat)</em> — Bidang SMP DISDIKBUD Kabupaten Karanganyar.<br>
+                <em>Pesan ini dikirim secara otomatis melalui layanan asisten informasi. Mohon tidak membalas pesan ini secara langsung; apabila memerlukan bantuan lebih lanjut, silakan menghubungi panitia kegiatan terkait.</em>
+              </div>
+            </div>
+          </div>
+        `,
+        showCancelButton: true,
+        confirmButtonText: '<i class="bi bi-send-fill me-1"></i> Kirim via R.A.D.I.T.',
+        cancelButtonText: 'Batal',
+        confirmButtonColor: '#198754',
+        focusConfirm: false,
+        didOpen: () => {
+          const inp = document.getElementById("swalWaBlastNumbers");
+          if (inp) inp.focus();
+        },
+        preConfirm: () => {
+          const rawNums = (document.getElementById("swalWaBlastNumbers")?.value || "").trim();
+          const msg = (document.getElementById("swalWaBlastMsg")?.value || "").trim();
+          const parsedNums = rawNums
+            .split(/[\n,;]+/)
+            .map(n => n.trim())
+            .filter(n => n.replace(/[^0-9]/g, "").length >= 9);
+
+          if (parsedNums.length === 0) {
+            Swal.showValidationMessage("Masukkan minimal 1 nomor WhatsApp tujuan yang valid (minimal 9 digit angka).");
+            return false;
+          }
+          if (!msg) {
+            Swal.showValidationMessage("Isi pesan pengingat tidak boleh kosong.");
+            return false;
+          }
+          return { numbers: parsedNums, message: msg };
+        }
+      });
+
+      if (!formRes) return;
+
+      const { numbers, message } = formRes;
+      if (numbers.length === 1) {
+        const targetRaw = numbers[0];
+        Swal.fire({
+          title: "Mengirim via R.A.D.I.T....",
+          text: `Sedang mengirim pengingat ke ${targetRaw}...`,
+          allowOutsideClick: false,
+          didOpen: () => Swal.showLoading()
+        });
+
+        let digits = targetRaw.replace(/[^0-9]/g, "");
+        if (digits.startsWith("0")) digits = "62" + digits.slice(1);
+        else if (digits.startsWith("8")) digits = "62" + digits;
+
+        const fullFallbackMsg =
+          message +
+          `\n\n────────────────────────\n` +
+          `*R.A.D.I.T.* _(Robot Asisten Data dan Informasi Terpusat)_\n` +
+          `Bidang SMP – DISDIKBUD Kabupaten Karanganyar\n` +
+          `_Pesan ini dikirim secara otomatis melalui layanan asisten informasi. Mohon tidak membalas pesan ini secara langsung; apabila memerlukan bantuan lebih lanjut, silakan menghubungi panitia kegiatan terkait._`;
+        const fallbackUrl = `https://wa.me/${digits}?text=${encodeURIComponent(fullFallbackMsg)}`;
+
+        const openFallback = (reason) => {
+          window.open(fallbackUrl, "_blank");
+          Swal.fire({
+            icon: "warning",
+            title: "R.A.D.I.T. Tidak Aktif — Dialihkan ke WA",
+            html: `<p class="small text-muted mb-2">${escapeHtml(reason)}</p><p class="small mb-0">WhatsApp Web / Aplikasi telah dibuka. Jika tab terblokir, klik tombol di bawah:</p>`,
+            showCancelButton: true,
+            confirmButtonText: '<i class="bi bi-whatsapp me-1"></i> Buka WhatsApp',
+            cancelButtonText: 'Tutup',
+            confirmButtonColor: '#198754'
+          }).then(r => { if (r.isConfirmed) window.open(fallbackUrl, "_blank"); });
+        };
+
+        try {
+          const res = await callGasApi("sendWaAdmin", {
+            pin: currentAdminPin,
+            noWa: targetRaw,
+            text: message
+          });
+          if (res && res.success) {
+            Swal.fire({ icon: "success", title: "Pengingat Terkirim!", text: `Pesan pengingat berhasil dikirim oleh R.A.D.I.T. ke ${targetRaw}.`, confirmButtonColor: "#198754" });
+          } else {
+            openFallback((res && res.message) || "Layanan WAHA R.A.D.I.T. sedang tidak aktif.");
+          }
+        } catch (err) {
+          openFallback("Gagal menghubungi server R.A.D.I.T.");
+        }
+      } else {
+        Swal.fire({
+          title: "Menitipkan ke Antrean Server...",
+          text: `Menjadwalkan ${numbers.length} nomor tujuan ke server R.A.D.I.T....`,
+          allowOutsideClick: false,
+          didOpen: () => Swal.showLoading()
+        });
+        try {
+          const items = numbers.map((num, idx) => ({
+            nama: `Tujuan #${idx + 1}`,
+            instansi: "Pengingat Sekolah",
+            noWa: num,
+            message: message
+          }));
+          const res = await callGasApi("enqueueWaBroadcast", {
+            pin: currentAdminPin,
+            items: items,
+            eventName: activeEventName
+          });
+          if (res && res.success) {
+            refreshWaQueueBadge();
+            Swal.fire({ icon: "success", title: "Antrean Server Berjalan!", text: res.message, confirmButtonColor: "#198754" });
+          } else {
+            Swal.fire({ icon: "warning", title: "Antrean Belum Bisa Jalan", text: (res && res.message) || "Gagal memasukkan antrean WA." });
+          }
+        } catch (err) {
+          Swal.fire({ icon: "error", title: "Gangguan Koneksi", text: "Gagal mengirim antrean ke server." });
+        }
+      }
     }
 
     /**
